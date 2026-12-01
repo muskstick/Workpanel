@@ -1,0 +1,156 @@
+<?xml version="1.0"?>
+<!-- Go. Colors are placeholders: the app repaints every named color from the user's color scheme. -->
+<SyntaxDefinition name="Go" extensions=".go" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="// comment" />
+	<Color name="String" foreground="#A31515" exampleText="s := &quot;text&quot;" />
+	<Color name="Keyword" foreground="#AF00DB" exampleText="func main() {}" />
+	<Color name="Number" foreground="#098658" exampleText="x := 0x1F" />
+	<Color name="Constant" foreground="#0000FF" exampleText="ok := true" />
+	<Color name="Type" foreground="#267F99" exampleText="var n int" />
+	<Color name="Function" foreground="#795E26" exampleText="fmt.Println(x)" />
+	<Color name="Punctuation" foreground="#4B5563" exampleText="a[i] = (b + c);" />
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="//go:build linux" />
+
+	<!-- Speed on very long lines: AvalonEdit re-searches the end of a span after every nested span (each escape),
+	     and the end of a one-line span is wrapped as "($|end)", which is searched character by character, so a
+	     long string full of escapes was quadratic. The one-line strings below are multiline="true" with an end that
+	     only looks at the current position, \G(?:"|$), and the plain text in between is a nested "run" span that
+	     stops exactly at the closing quote or a backslash; so the end is only tried where a run or an escape
+	     stopped and still always ends on the same line. A span without a color attribute (the runs, the escapes)
+	     gets an unnamed color that the app paints like a string, so every character keeps its color. -->
+	<RuleSet name="Escapes">
+		<Span begin="\\" end="." />
+	</RuleSet>
+	<RuleSet name="EscapesDQ">
+		<Span begin="[^&quot;\\]+" end="" />
+		<Import ruleSet="Escapes" />
+	</RuleSet>
+	<RuleSet name="EscapesSQ">
+		<Span begin="[^'\\]+" end="" />
+		<Import ruleSet="Escapes" />
+	</RuleSet>
+
+	<RuleSet>
+		<!-- compiler directives: //go:build, //go:generate, //go:embed (must start the line) -->
+		<Span color="Preprocessor">
+			<Begin>^//go:[a-z]</Begin>
+		</Span>
+		<Span color="Comment">
+			<Begin>//</Begin>
+		</Span>
+		<Span color="Comment" multiline="true">
+			<Begin>/\*</Begin>
+			<End>\*/</End>
+		</Span>
+
+		<!-- interpreted string: one line, backslash escapes -->
+		<Span color="String" ruleSet="EscapesDQ" multiline="true">
+			<Begin>"</Begin>
+			<End>\G(?:"|$)</End>
+		</Span>
+		<!-- raw string (also struct tags): may span lines, no escapes -->
+		<Span color="String" multiline="true">
+			<Begin>`</Begin>
+			<End>`</End>
+		</Span>
+		<!-- rune literal: 'x' '\n' '\'' 'é' -->
+		<Span color="String" ruleSet="EscapesSQ" multiline="true">
+			<Begin>'</Begin>
+			<End>\G(?:'|$)</End>
+		</Span>
+
+		<Keywords color="Keyword">
+			<Word>break</Word>
+			<Word>case</Word>
+			<Word>chan</Word>
+			<Word>const</Word>
+			<Word>continue</Word>
+			<Word>default</Word>
+			<Word>defer</Word>
+			<Word>else</Word>
+			<Word>fallthrough</Word>
+			<Word>for</Word>
+			<Word>func</Word>
+			<Word>go</Word>
+			<Word>goto</Word>
+			<Word>if</Word>
+			<Word>import</Word>
+			<Word>interface</Word>
+			<Word>map</Word>
+			<Word>package</Word>
+			<Word>range</Word>
+			<Word>return</Word>
+			<Word>select</Word>
+			<Word>struct</Word>
+			<Word>switch</Word>
+			<Word>type</Word>
+			<Word>var</Word>
+		</Keywords>
+
+		<Keywords color="Constant">
+			<Word>true</Word>
+			<Word>false</Word>
+			<Word>nil</Word>
+			<Word>iota</Word>
+		</Keywords>
+
+		<!-- predeclared types; also wins over the call rule for conversions like string(b) -->
+		<Keywords color="Type">
+			<Word>bool</Word>
+			<Word>byte</Word>
+			<Word>complex64</Word>
+			<Word>complex128</Word>
+			<Word>error</Word>
+			<Word>float32</Word>
+			<Word>float64</Word>
+			<Word>int</Word>
+			<Word>int8</Word>
+			<Word>int16</Word>
+			<Word>int32</Word>
+			<Word>int64</Word>
+			<Word>rune</Word>
+			<Word>string</Word>
+			<Word>uint</Word>
+			<Word>uint8</Word>
+			<Word>uint16</Word>
+			<Word>uint32</Word>
+			<Word>uint64</Word>
+			<Word>uintptr</Word>
+			<Word>any</Word>
+			<Word>comparable</Word>
+		</Keywords>
+
+		<!-- name after "type": type Server struct, type Number interface -->
+		<Rule color="Type">
+			\b (?&lt;= \btype [ \t]+ ) [A-Za-z_]\w*
+		</Rule>
+
+		<!-- function / method declaration: func Name, func (r *T) Name, func Map[T any] -->
+		<Rule color="Function">
+			\b (?&lt;= \bfunc [ \t]+ (?: \( [^()\n]* \) [ \t]* )? ) [A-Za-z_]\w* (?= [ \t]* [\[(] )
+		</Rule>
+
+		<!-- call site, including builtins (len, append, make, new, panic ...): name followed by ( ;
+		     also explicit generic calls Map[int, string](...) -->
+		<Rule color="Function">
+			\b [A-Za-z_]\w* (?= [ \t]* \( | \[ [^\[\]()\n]* \] \( )
+		</Rule>
+
+		<!-- composite literal: Server{...}, http.Request{...}, point{1, 2} -->
+		<Rule color="Type">
+			\b [A-Za-z_]\w* (?= \{ )
+		</Rule>
+
+		<!-- numbers: hex (incl. hex floats), binary, octal, decimal, floats, exponents, underscores, imaginary i -->
+		<Rule color="Number">
+			\b 0[xX] [0-9a-fA-F_]* (?: \. [0-9a-fA-F_]* )? (?: [pP] [+-]? [0-9_]+ )? i?
+			| \b 0[bB] [01_]+ i?
+			| \b 0[oO] [0-7_]+ i?
+			| (?: \b [0-9] [0-9_]* (?: \. [0-9_]* )? | \B \. [0-9] [0-9_]* ) (?: [eE] [+-]? [0-9_]+ )? i?
+		</Rule>
+
+		<Rule color="Punctuation">
+			[-+*/%&amp;|^&lt;&gt;=!:;,.~(){}\[\]]
+		</Rule>
+	</RuleSet>
+</SyntaxDefinition>

@@ -1,0 +1,143 @@
+<Window x:Class="Workpanel.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Workpanel 工作台" Width="1280" Height="820" MinWidth="900" MinHeight="560"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource BgBrush}"
+        FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
+    <Window.Resources>
+        <!-- 在左侧栏的栏目上点右键弹出的菜单 -->
+        <!-- Tag="project"：只在项目的栏目上显示；Tag="plain"：只在普通栏目上显示 -->
+        <ContextMenu x:Key="SectionMenu" Opened="SectionMenu_Opened">
+            <MenuItem Header="重命名" Click="MenuRename_Click"/>
+            <MenuItem Header="上移" Click="MenuUp_Click"/>
+            <MenuItem Header="下移" Click="MenuDown_Click"/>
+            <Separator Tag="project"/>
+            <MenuItem Header="新建小项目…" Tag="project" Click="MenuNewSub_Click"/>
+            <MenuItem Header="挪到…" Tag="project-move"/>
+            <MenuItem Header="删除项目…" Tag="project" Click="MenuDeleteProject_Click"/>
+            <Separator Tag="plain"/>
+            <MenuItem Header="删除栏目" Tag="plain" Click="MenuDelete_Click"/>
+        </ContextMenu>
+    </Window.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="SideColumn" Width="224" MinWidth="150" MaxWidth="420"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 左侧栏目 -->
+        <Border Background="{StaticResource SideBrush}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="20,22,20,16">
+                    <TextBlock Text="Workpanel" Foreground="White" FontSize="19" FontWeight="SemiBold"/>
+                    <TextBlock Text="我的 AI 工作台" Foreground="#7F8798" FontSize="12" Margin="0,3,0,0"/>
+                </StackPanel>
+
+                <StackPanel DockPanel.Dock="Bottom" Margin="10,6,10,12">
+                    <Border Height="1" Background="#2A3040" Margin="6,0,6,8"/>
+                    <Button x:Name="SettingsBtn" Style="{StaticResource SideBtn}" Content="⚙   设置" Click="Settings_Click"/>
+                </StackPanel>
+
+                <DockPanel DockPanel.Dock="Top" Margin="22,2,12,4">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource SideBtn}" Content="＋" FontSize="16"
+                            Padding="9,1,9,3" ToolTip="添加一个新栏目" Click="Add_Click"/>
+                    <TextBlock Text="栏目" Foreground="#646C7E" FontSize="11" VerticalAlignment="Center"/>
+                </DockPanel>
+
+                <ScrollViewer x:Name="NavScroll" VerticalScrollBarVisibility="Auto" Focusable="False">
+                <StackPanel Margin="10,0">
+                <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                         SelectionChanged="Nav_SelectionChanged">
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="Foreground" Value="#C7CCD8"/>
+                            <Setter Property="Cursor" Value="Hand"/>
+                            <Setter Property="ContextMenu" Value="{StaticResource SectionMenu}"/>
+                            <Setter Property="ToolTip" Value="右键可以重命名、调整顺序或删除"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="B" Background="Transparent" CornerRadius="8"
+                                                Padding="12,9" Margin="0,2">
+                                            <ContentPresenter/>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="B" Property="Background" Value="#242A38"/>
+                                            </Trigger>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="B" Property="Background" Value="#31406A"/>
+                                                <Setter Property="Foreground" Value="White"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <DockPanel>
+                                <!-- 小项目缩进在大项目下面 -->
+                                <Border Width="{Binding IndentWidth}"/>
+                                <TextBlock Text="{Binding Icon}" Width="24" FontFamily="Segoe UI Emoji"/>
+                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+                <!-- 紧跟在最后一个栏目下面，想加栏目时一眼能看到 -->
+                <Button x:Name="AddBtn" Style="{StaticResource SideBtn}" Content="＋   添加栏目" Foreground="#8E97AB"
+                        Margin="0,2,0,8" Click="Add_Click" ToolTip="添加一个新栏目"/>
+                </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <!-- 拖这条细边可以调整左侧栏的宽度 -->
+        <GridSplitter Grid.Column="1" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch"
+                      Background="{StaticResource SideBrush}" ResizeBehavior="PreviousAndNext" Focusable="False"
+                      ToolTip="拖动调整左侧栏宽度"/>
+
+        <!-- 右侧内容 -->
+        <Grid Grid.Column="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition/>
+            </Grid.RowDefinitions>
+
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1" Padding="20,12">
+                <DockPanel LastChildFill="True">
+                    <StackPanel x:Name="BoardTools" DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="AddBoxBtn" Content="＋ 添加方框" Click="AddBox_Click"
+                                ToolTip="往这个栏目里加一个新的方框"/>
+                        <ToggleButton x:Name="EditBtn" Content="编辑布局" Margin="8,0,0,0" Padding="13,6"
+                                      Checked="Edit_Changed" Unchecked="Edit_Changed" Cursor="Hand"
+                                      ToolTip="打开后可以拖动方框、改大小、改标题或删除；改完再点一次关闭"/>
+                        <Button x:Name="DeleteBtn" Style="{StaticResource FlatBtn}" Content="删除栏目"
+                                Margin="8,0,0,0" Click="Delete_Click"/>
+                    </StackPanel>
+                    <TextBox x:Name="IconBox" DockPanel.Dock="Left" Width="40" FontSize="17" FontFamily="Segoe UI Emoji"
+                             Style="{StaticResource PlainText}" IsReadOnly="False" TextWrapping="NoWrap"
+                             VerticalAlignment="Center" ToolTip="栏目图标，可改成任意符号"
+                             Text="{Binding Icon, UpdateSourceTrigger=PropertyChanged}"/>
+                    <TextBlock x:Name="TitleText" DockPanel.Dock="Left" Text="设置" FontSize="18" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Visibility="Collapsed"/>
+                    <TextBlock x:Name="EditHint" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="12,0"
+                               FontSize="12" Foreground="{StaticResource AccentBrush}" Visibility="Collapsed"
+                               Text="正在编辑布局：拖动方框移动，拖右下角改大小"/>
+                    <TextBox x:Name="TitleBox" Style="{StaticResource PlainText}" IsReadOnly="False" TextWrapping="NoWrap"
+                             FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"
+                             ToolTip="点击即可修改栏目名称"
+                             Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+                </DockPanel>
+            </Border>
+
+            <ContentControl x:Name="Host" Grid.Row="1" Focusable="False"/>
+        </Grid>
+    </Grid>
+</Window>

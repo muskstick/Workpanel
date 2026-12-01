@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Workpanel syntax colors: Dockerfile. RUN / CMD / ENTRYPOINT (and HEALTHCHECK CMD) use the rules
+  of Shell.xshd, so that file must be there too.
+  Only the color names matter: the app repaints every color from the user's color scheme by name.
+  An instruction goes on over lines ending in a backslash; comment lines inside it do not end it.
+  Speed: see the notes at the top of Shell.xshd. One-line "..." and ${...} are multiline="true" with an end
+  anchored at the current position (\G ... (?: end | $ )): it still ends on the same line, but AvalonEdit can search
+  it again cheaply after every escape or nested ${; a plain one-line end made long lines quadratic. Each character
+  where such an end stops (\ " and ${ in ${...}; \ and a $ before { or a name in "...") is the start of a
+  nested span.
+-->
+<SyntaxDefinition name="Dockerfile" extensions=".dockerfile" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="# comment"/>
+	<Color name="String" foreground="#A31515" exampleText="&quot;text&quot;"/>
+	<Color name="Keyword" foreground="#AF00DB" exampleText="FROM RUN COPY"/>
+	<Color name="Number" foreground="#098658" exampleText="EXPOSE 8080"/>
+	<Color name="Constant" foreground="#0000FF" exampleText="HEALTHCHECK NONE"/>
+	<Color name="Variable" foreground="#001080" exampleText="${VERSION}"/>
+	<Color name="Attribute" foreground="#0451A5" exampleText="--from=build"/>
+	<Color name="Punctuation" foreground="#4B5563" exampleText="[ , ]"/>
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="# syntax=docker/dockerfile:1"/>
+
+	<RuleSet name="DQ">
+		<Span begin="\\" end="."/>
+		<!-- ${...} or $name: one span for the $ (so the string end can stop there), Dollar takes what follows
+		     (its spans need the $ right before them, so the Dollar span ends after one of them) -->
+		<Span ruleSet="Dollar" end="">
+			<Begin color="Variable">\$(?=[{A-Za-z_])</Begin>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="Dollar">
+		<Span color="Variable" ruleSet="Brace" multiline="true" begin="\G(?&lt;=\$)\{" end="\G(?&gt;(?:[^}\\$&quot;]|\$(?!\{))*)(?:\}|$)"/>
+		<Span color="Variable" begin="\G(?&lt;=\$)[A-Za-z_]\w*" end=""/>
+	</RuleSet>
+
+	<RuleSet name="Brace">
+		<Span begin="\\" end="."/>
+		<Span color="Variable" ruleSet="Brace" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;]|\$(?!\{))*)(?:\}|$)"/>
+		<Span color="String" ruleSet="DQ" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$]|\$(?![{A-Za-z_]))*)(?:&quot;|$)"/>
+		<Rule color="Variable">\$[A-Za-z_]\w*</Rule>
+	</RuleSet>
+
+	<RuleSet name="ArgsBase">
+		<!-- comment lines inside a continued instruction -->
+		<Span color="Comment" multiline="true" begin="^[\t\x20]*\#" end="^"/>
+		<Span begin="\\" end="."/>
+		<Span color="String" begin="&quot;[^&quot;\\$]*&quot;" end=""/>
+		<Span color="String" ruleSet="DQ" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$]|\$(?![{A-Za-z_]))*)(?:&quot;|$)"/>
+		<!-- no expansion inside '...'; a ' right after a letter is an apostrophe -->
+		<Span color="String" begin="'(?&lt;!\w')" end="'|$"/>
+		<Span color="Variable" begin="\$\{[^{}\\$\&quot;']*\}" end=""/>
+		<Span color="Variable" ruleSet="Brace" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;]|\$(?!\{))*)(?:\}|$)"/>
+		<!-- instruction flags: double-dash from=build, chown=..., platform=... -->
+		<Rule color="Attribute">(?&lt;![^\s])--[A-Za-z][\w\-]*=?</Rule>
+		<!-- KEY=value (ENV, ARG, LABEL) -->
+		<Rule color="Attribute">(?&lt;![^\s])[A-Za-z_][\w.\-]*(?==)</Rule>
+		<Rule color="Variable">\$[A-Za-z_]\w*</Rule>
+		<Rule color="Number">(?&lt;![\w.\-/:$])(?&gt;\d+)(?![\w.\-:])</Rule>
+		<Rule color="Punctuation">[\[\],=]</Rule>
+	</RuleSet>
+
+	<RuleSet name="HD_EOF">
+		<!-- rest of the line that opened the here-document -->
+		<Span ruleSet="ArgsBase" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*EOF$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_UPPER">
+		<!-- rest of the line that opened the here-document -->
+		<Span ruleSet="ArgsBase" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*[A-Z_][A-Z0-9_]*$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="Args">
+		<Span ruleSet="HD_EOF" multiline="true">
+			<Begin color="Preprocessor">&lt;&lt;-?[\t\x20]*(?:'EOF'|"EOF"|EOF)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOF$</End>
+		</Span>
+		<Span ruleSet="HD_UPPER" multiline="true">
+			<Begin color="Preprocessor">&lt;&lt;-?[\t\x20]*(?:'[A-Z_][A-Z0-9_]*'|"[A-Z_][A-Z0-9_]*"|[A-Z_][A-Z0-9_]*)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*[A-Z_][A-Z0-9_]*$</End>
+		</Span>
+		<Import ruleSet="ArgsBase"/>
+	</RuleSet>
+
+	<RuleSet name="FromArgs">
+		<Rule color="Keyword">(?&lt;![^\s])(?i:AS)(?=[\t\x20])</Rule>
+		<Import ruleSet="Args"/>
+	</RuleSet>
+
+	<RuleSet name="RunArgs">
+		<Span color="Comment" multiline="true" begin="^[\t\x20]*\#" end="^"/>
+		<Rule color="Attribute">(?&lt;![^\s])--[A-Za-z][\w\-]*=?</Rule>
+		<Import ruleSet="Shell/"/>
+	</RuleSet>
+
+	<RuleSet name="HealthArgs">
+		<Span ruleSet="RunArgs" multiline="true">
+			<Begin color="Keyword">(?&lt;![^\s])(?i:CMD)(?=[\t\x20]|$)</Begin>
+			<End>$(?&lt;!\\[\t\x20]*)</End>
+		</Span>
+		<Rule color="Constant">(?&lt;![^\s])(?i:NONE)(?![^\s])</Rule>
+		<Import ruleSet="Args"/>
+	</RuleSet>
+
+	<RuleSet>
+		<!-- parser directives (# syntax=..., # escape=..., # check=...) -->
+		<Span color="Preprocessor" begin="^\#[\t\x20]*(?i:syntax|escape|check)[\t\x20]*="/>
+		<!-- comments: only a # at the start of a line -->
+		<Span color="Comment" begin="^[\t\x20]*\#"/>
+		<!-- instructions; each one goes on over lines ending in \ -->
+		<Span ruleSet="RunArgs" multiline="true">
+			<Begin color="Keyword">^[\t\x20]*(?i:ONBUILD[\t\x20]+)?(?i:RUN|CMD|ENTRYPOINT)(?=[\t\x20]|$)</Begin>
+			<End>$(?&lt;!\\[\t\x20]*)</End>
+		</Span>
+		<Span ruleSet="FromArgs" multiline="true">
+			<Begin color="Keyword">^[\t\x20]*(?i:FROM)(?=[\t\x20]|$)</Begin>
+			<End>$(?&lt;!\\[\t\x20]*)</End>
+		</Span>
+		<Span ruleSet="HealthArgs" multiline="true">
+			<Begin color="Keyword">^[\t\x20]*(?i:ONBUILD[\t\x20]+)?(?i:HEALTHCHECK)(?=[\t\x20]|$)</Begin>
+			<End>$(?&lt;!\\[\t\x20]*)</End>
+		</Span>
+		<Span ruleSet="Args" multiline="true">
+			<Begin color="Keyword">^[\t\x20]*(?i:ONBUILD[\t\x20]+)?(?i:LABEL|EXPOSE|ENV|ADD|COPY|VOLUME|USER|WORKDIR|ARG|STOPSIGNAL|SHELL|MAINTAINER|ONBUILD)(?=[\t\x20]|$)</Begin>
+			<End>$(?&lt;!\\[\t\x20]*)</End>
+		</Span>
+	</RuleSet>
+</SyntaxDefinition>

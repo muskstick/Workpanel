@@ -1,0 +1,194 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Workpanel syntax colors: GNU make. Only the color names matter: the app repaints every color from the
+  user's color scheme by name.
+  Recipe lines (starting with a tab) get shell-like colors but keep make's $(...) references.
+  Targets: the names before a single colon. $( and ) of a reference are Variable; inside, a function
+  name is Function (its arguments plain) and a variable name is Variable.
+  Speed: see the notes at the top of Shell.xshd ("Refs" is the per-line set). On top of that, for very
+  long lines:
+    * AvalonEdit searches a span's end again after every nested span, and a one-line end is wrapped as
+      "($|end)", which is searched character by character. So every span inside a line is multiline="true"
+      with an end anchored at the current position, \G ... (?: end | $ ): it still ends on the same line.
+    * Such an end takes the plain text up to the end in one go, and every character where it stops is the
+      start of a nested span. Where the plain text must stay uncolored but the ) or } is colored (the body
+      of $( ) and ${ }), a span without color (Args) takes the arguments and ends in front of the ) or }.
+    * Inside reference bodies and strings, a $ before ( { or a name is one span (its $ is Variable) whose
+      rule set Dollar takes what follows. Dollar's spans need the $ right before them, so that span ends
+      after one of them. (One span for each kind of $ would search to the end of the line every time a
+      nested reference or string is entered; nested references made that quadratic.)
+-->
+<SyntaxDefinition name="Makefile" extensions=".mk;.mak;.make" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="# comment"/>
+	<Color name="String" foreground="#A31515" exampleText="&quot;text&quot;"/>
+	<Color name="Keyword" foreground="#AF00DB" exampleText="ifeq include .PHONY"/>
+	<Color name="Function" foreground="#795E26" exampleText="all: $(patsubst ...)"/>
+	<Color name="Variable" foreground="#001080" exampleText="$(CC) $@"/>
+	<Color name="Attribute" foreground="#0451A5" exampleText="CFLAGS := -O2"/>
+	<Color name="Punctuation" foreground="#4B5563" exampleText=":= , |"/>
+
+	<RuleSet name="RefsN">
+		<!-- $$ is a literal $ (in recipes: a shell variable, $${x} $$(cmd) $$1); it must win over a $( or ${ right after it -->
+		<Span color="Variable" begin="\$\$(?:\{[^{}\s]*\}|\([^()\s]*\)|[A-Za-z_]\w*|[0-9@*\#?!\-])?" end=""/>
+		<!-- a reference or function call: $( and ) as Variable, then either a function name -->
+		<!-- (Function, arguments plain) or a variable name (Variable) -->
+		<Span ruleSet="RefBodyP" multiline="true">
+			<Begin color="Variable">\$\(</Begin>
+			<End color="Variable">\G(?:\)|$)</End>
+		</Span>
+		<Span ruleSet="RefBodyB" multiline="true">
+			<Begin color="Variable">\$\{</Begin>
+			<End color="Variable">\G(?:\}|$)</End>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="Refs">
+		<Span color="Variable" begin="\$\$(?:\{[^{}\s]*\}|\([^()\s]*\)|[A-Za-z_]\w*|[0-9@*\#?!\-])?" end=""/>
+		<!-- a plain reference with nothing nested, in one go -->
+		<Span color="Variable" begin="\$\([^()$\s,\\\&quot;'\#]*\)" end=""/>
+		<Span color="Variable" begin="\$\{[^{}$\s,\\\&quot;'\#]*\}" end=""/>
+		<Import ruleSet="RefsN"/>
+	</RuleSet>
+
+	<!-- references in reference bodies and strings: $$ as above; $( ${ and the automatic variables ($@ $< $^ ...)
+	     and one-letter references through one span for the $ -->
+	<RuleSet name="RefsD">
+		<Span color="Variable" begin="\$\$(?:\{[^{}\s]*\}|\([^()\s]*\)|[A-Za-z_]\w*|[0-9@*\#?!\-])?" end=""/>
+		<Span ruleSet="Dollar" end="">
+			<Begin color="Variable">\$(?=[({@&lt;^?*%+|A-Za-z0-9_])</Begin>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="Dollar">
+		<Span ruleSet="RefBodyP" multiline="true">
+			<Begin color="Variable">\G(?&lt;=\$)\(</Begin>
+			<End color="Variable">\G(?:\)|$)</End>
+		</Span>
+		<Span ruleSet="RefBodyB" multiline="true">
+			<Begin color="Variable">\G(?&lt;=\$)\{</Begin>
+			<End color="Variable">\G(?:\}|$)</End>
+		</Span>
+		<Span color="Variable" begin="\G(?&lt;=\$)[@&lt;^?*%+|A-Za-z0-9_]" end=""/>
+	</RuleSet>
+
+	<RuleSet name="RefBodyP">
+		<Span color="Function" begin="\G(?:filter-out|findstring|addprefix|addsuffix|firstword|basename|lastword|patsubst|realpath|wildcard|wordlist|abspath|foreach|warning|filter|flavor|intcmp|notdir|origin|suffix|error|guile|shell|strip|subst|value|words|call|eval|file|info|join|sort|word|and|dir|let|if|or)(?=[\t\x20]|$)" end=""/>
+		<Span color="Variable" ruleSet="RefInnerP" multiline="true" begin="\G(?&lt;=\$[({])(?!(?:filter-out|findstring|addprefix|addsuffix|firstword|basename|lastword|patsubst|realpath|wildcard|wordlist|abspath|foreach|warning|filter|flavor|intcmp|notdir|origin|suffix|error|guile|shell|strip|subst|value|words|call|eval|file|info|join|sort|word|and|dir|let|if|or)(?:[\t\x20]|$))(?=[^\)])" end="\G(?&gt;(?:[^)($]|\$(?![$({]))*)(?:(?=\))|$)"/>
+		<!-- the arguments after a function name, up to the ) -->
+		<Span ruleSet="Args" multiline="true" begin="\G(?=[^)])" end="\G(?&gt;(?:[^)\\($&quot;',]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_])|(?&lt;=\w)')*)(?:(?=\))|$)"/>
+	</RuleSet>
+
+	<RuleSet name="RefInnerP">
+		<!-- a ( ) inside the name has no color of its own (painted String); its end stops at $@ $< ... so that RefsD
+		     colors them -->
+		<Span ruleSet="RefInnerP" multiline="true" begin="\(" end="\G(?&gt;(?:[^)($]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:\)|$)"/>
+		<Import ruleSet="RefsN"/>
+		<Import ruleSet="RefsD"/>
+		<!-- (at the first level automatic variables and one-letter references have the color of the name: the end of the
+		     name takes them) -->
+	</RuleSet>
+
+	<RuleSet name="RefBodyB">
+		<Span color="Function" begin="\G(?:filter-out|findstring|addprefix|addsuffix|firstword|basename|lastword|patsubst|realpath|wildcard|wordlist|abspath|foreach|warning|filter|flavor|intcmp|notdir|origin|suffix|error|guile|shell|strip|subst|value|words|call|eval|file|info|join|sort|word|and|dir|let|if|or)(?=[\t\x20]|$)" end=""/>
+		<Span color="Variable" ruleSet="RefInnerB" multiline="true" begin="\G(?&lt;=\$[({])(?!(?:filter-out|findstring|addprefix|addsuffix|firstword|basename|lastword|patsubst|realpath|wildcard|wordlist|abspath|foreach|warning|filter|flavor|intcmp|notdir|origin|suffix|error|guile|shell|strip|subst|value|words|call|eval|file|info|join|sort|word|and|dir|let|if|or)(?:[\t\x20]|$))(?=[^\}])" end="\G(?&gt;(?:[^}$]|\$(?![$({]))*)(?:(?=\})|$)"/>
+		<!-- the arguments after a function name, up to the } -->
+		<Span ruleSet="Args" multiline="true" begin="\G(?=[^}])" end="\G(?&gt;(?:[^}\\($&quot;',]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_])|(?&lt;=\w)')*)(?:(?=\})|$)"/>
+	</RuleSet>
+
+	<RuleSet name="RefInnerB">
+		<Import ruleSet="RefsN"/>
+	</RuleSet>
+
+	<!-- function arguments, and a (...) inside them -->
+	<RuleSet name="Args">
+		<Span begin="\\" end="."/>
+		<Span ruleSet="Args" multiline="true" begin="\(" end="\G(?&gt;(?:[^)\\($&quot;',]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_])|(?&lt;=\w)')*)(?:\)|$)"/>
+		<Import ruleSet="RefsD"/>
+		<Span color="String" ruleSet="MakeDQ" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:&quot;|$)"/>
+		<!-- a ' right after a letter is an apostrophe (can't), not a quote -->
+		<Span color="String" ruleSet="RefsOnly" multiline="true" begin="'(?&lt;!\w')" end="\G(?&gt;(?:[^'$]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:'|$)"/>
+		<Span color="Punctuation" begin="," end=""/>
+	</RuleSet>
+
+	<RuleSet name="MakeDQ">
+		<Span begin="\\" end="."/>
+		<Import ruleSet="RefsD"/>
+	</RuleSet>
+
+	<RuleSet name="RefsOnly">
+		<Import ruleSet="RefsD"/>
+	</RuleSet>
+
+	<RuleSet name="Recipe">
+		<!-- @ - + in front of the command -->
+		<Span color="Punctuation" begin="\G[\t\x20]*[@+\-]+" end=""/>
+		<Span begin="\\" end="."/>
+		<Span color="Comment" begin="(?&lt;![^\s;|&amp;()])\#"/>
+		<Import ruleSet="Refs"/>
+		<Span color="String" begin="&quot;[^&quot;\\$]*&quot;" end=""/>
+		<Span color="String" begin="'(?&lt;!\w')[^'$]*'" end=""/>
+		<Span color="String" ruleSet="RecipeDQ" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:&quot;|$)"/>
+		<!-- a ' right after a letter is an apostrophe (can't), not a quote -->
+		<Span color="String" ruleSet="RefsOnly" multiline="true" begin="'(?&lt;!\w')" end="\G(?&gt;(?:[^'$]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:'|$)"/>
+		<Span color="Keyword" begin="in(?![^\s;])(?&lt;=(?&lt;![\w\-])(?:for|select|case)[\t\x20]+\S+[\t\x20]+in)" end=""/>
+		<Span color="Keyword" begin="(?&lt;=(?:^\t[\t\x20@+\-]*|[;|&amp;({!`]|(?&lt;![\w\-])(?:then|else|elif|if|do|while|until|exec|command|sudo))[\t\x20]*)(?:continue|select|break|until|while|case|done|elif|else|esac|then|for|do|fi|if)(?![^\s;|&amp;()&lt;&gt;`])" end=""/>
+		<Span color="Function" begin="(?&lt;=(?:^\t[\t\x20@+\-]*|[;|&amp;({!`]|(?&lt;![\w\-])(?:then|else|elif|if|do|while|until|exec|command|sudo))[\t\x20]*)(?:command|export|printf|return|source|shift|umask|unset|echo|eval|exec|exit|kill|read|test|trap|wait|pwd|set|cd)(?![^\s;|&amp;()&lt;&gt;`])" end=""/>
+		<!-- automatic variables ($@ $< $^ ...) and one-letter references -->
+		<Rule color="Variable">\$[@&lt;^?*%+|A-Za-z0-9_]</Rule>
+		<Rule color="Punctuation">[|&amp;;&lt;&gt;]+</Rule>
+	</RuleSet>
+
+	<RuleSet name="RecipeDQ">
+		<Span begin="\\" end="."/>
+		<Import ruleSet="RefsD"/>
+	</RuleSet>
+
+	<!-- after export / unexport / undefine, up to the = of an assignment. Every piece is a span (the plain one never
+	     takes the text in front of an assignment operator), so the anchored end is tried after each of them. -->
+	<RuleSet name="NameList">
+		<Import ruleSet="Refs"/>
+		<Span color="Attribute" begin="[^\s\#:=?+!$(){}]+" end=""/>
+		<Span begin="(?&gt;[\t\x20]+)(?!(?::{1,3}|[?+!])?=)|(?!(?::{1,3}|[?+!])?=)[^\t\x20$]|\$(?![$({])" end=""/>
+	</RuleSet>
+
+	<RuleSet name="Core">
+		<Span begin="\\" end="."/>
+		<Span color="Comment" begin="\#"/>
+		<!-- recipe line -->
+		<Span ruleSet="Recipe" begin="^\t" end="$"/>
+		<!-- directives -->
+		<Span ruleSet="NameList" multiline="true" end="\G(?:(?=[\t\x20]*(?::{1,3}|[?+!])?=)|$)">
+			<Begin color="Keyword">^[\t\x20]*(?:(?:override|private)[\t\x20]+)*(?:export|unexport|undefine)(?=[\t\x20]|$)</Begin>
+		</Span>
+		<Span color="Keyword" begin="^[\t\x20]*(?:(?:override|private|else)[\t\x20]+)*(?:-include|sinclude|include|ifeq|ifneq|ifdef|ifndef|else|endif|override|private|vpath|load)(?=[\t\x20]|$)" end=""/>
+		<Span color="Keyword" begin="^(?:\.EXPORT_ALL_VARIABLES|\.LOW_RESOLUTION_TIME|\.DELETE_ON_ERROR|\.NOTINTERMEDIATE|\.SECONDEXPANSION|\.INTERMEDIATE|\.NOTPARALLEL|\.SECONDARY|\.ONESHELL|\.PRECIOUS|\.SUFFIXES|\.DEFAULT|\.IGNORE|\.SILENT|\.PHONY|\.POSIX|\.WAIT)(?=[\t\x20]*:)" end=""/>
+		<!-- targets: everything before a single colon (not := ::= ), unless the line is a directive or a $(function ...) call -->
+		<Span color="Function" ruleSet="Refs" multiline="true" begin="^(?!(?:-include|override|sinclude|undefine|unexport|include|private|define|export|ifndef|endef|endif|ifdef|ifneq|vpath|else|ifeq|load)(?:[\t\x20]|$))(?!\$[({](?:filter-out|findstring|addprefix|addsuffix|firstword|basename|lastword|patsubst|realpath|wildcard|wordlist|abspath|foreach|warning|filter|flavor|intcmp|notdir|origin|suffix|error|guile|shell|strip|subst|value|words|call|eval|file|info|join|sort|word|and|dir|let|if|or)(?:[\t\x20]|$))(?=[^\s\#:=&amp;][^\#:=]*:(?!:*=))" end="\G(?&gt;(?:[^$&amp;:]|\$(?![$({])|&amp;(?!:))*)(?:(?=&amp;?:)|$)"/>
+		<Import ruleSet="Refs"/>
+		<Span color="String" begin="&quot;[^&quot;\\$]*&quot;" end=""/>
+		<Span color="String" begin="'(?&lt;!\w')[^'$]*'" end=""/>
+		<Span color="String" ruleSet="MakeDQ" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:&quot;|$)"/>
+		<!-- a ' right after a letter is an apostrophe (can't), not a quote -->
+		<Span color="String" ruleSet="RefsOnly" multiline="true" begin="'(?&lt;!\w')" end="\G(?&gt;(?:[^'$]|\$(?![$({@&lt;^?*%+|A-Za-z0-9_]))*)(?:'|$)"/>
+		<!-- NAME = value, NAME := value, NAME ?= value, NAME += value, NAME != command -->
+		<Rule color="Attribute">^[\t\x20]*[^\s\#:=?+!$(){}]+(?=[\t\x20]*(?::{1,3}|[?+!])?=)</Rule>
+		<!-- automatic variables ($@ $< $^ ...) and one-letter references -->
+		<Rule color="Variable">\$[@&lt;^?*%+|A-Za-z0-9_]</Rule>
+		<Rule color="Punctuation">(?::{1,3}|[?+!])?=|&amp;?::?|[|;,()]</Rule>
+	</RuleSet>
+
+	<RuleSet name="DefineBody">
+		<!-- the variable name on the define line itself -->
+		<Span color="Attribute" begin="\G(?&lt;=define)[\t\x20]+[^\s=:+?!]+" end=""/>
+		<Import ruleSet="Core"/>
+	</RuleSet>
+
+	<RuleSet>
+		<Span ruleSet="DefineBody" multiline="true">
+			<Begin color="Keyword">^[\t\x20]*(?:(?:override|export|private)[\t\x20]+)*define(?=[\t\x20]|$)</Begin>
+			<End color="Keyword">^[\t\x20]*endef(?=[\t\x20]|$)</End>
+		</Span>
+		<Span color="Keyword" begin="^[\t\x20]*endef(?=[\t\x20]|$)" end=""/>
+		<Import ruleSet="Core"/>
+	</RuleSet>
+</SyntaxDefinition>

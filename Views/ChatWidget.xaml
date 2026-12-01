@@ -1,0 +1,128 @@
+<UserControl x:Class="Workpanel.Views.ChatWidget"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="14,0,14,12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel>
+            <TextBlock Text="AI 主体" VerticalAlignment="Center" Foreground="{StaticResource SubBrush}" Margin="0,0,8,0"/>
+            <ComboBox x:Name="AgentBox" Width="150" DisplayMemberPath="Name" SelectedValuePath="Id"
+                      SelectedValue="{Binding AgentId}" SelectionChanged="Agent_Changed"
+                      ToolTip="选一个 AI 主体，下面会自动调出它的会话"/>
+            <Button DockPanel.Dock="Right" Style="{StaticResource FlatBtn}" Content="清空会话" Click="Clear_Click"/>
+            <Button x:Name="GrantBtn" DockPanel.Dock="Right" Style="{StaticResource FlatBtn}" Content="会话查看权限 ▾"
+                    Click="Grant_Click" ToolTip="决定这个主体可以看哪些其他主体的会话"/>
+            <CheckBox x:Name="ThinkingToggle" DockPanel.Dock="Right" Content="显示思考" VerticalAlignment="Center" Margin="0,0,6,0"
+                      FontSize="12" Foreground="{StaticResource SubBrush}" Checked="Thinking_Changed" Unchecked="Thinking_Changed"
+                      ToolTip="在 AI 的回答上方显示它的思考过程（模型给了才有）。思考内容只给你看：不会再发给模型，别的主体也看不到。关掉后不显示，也不再记录。"/>
+            <TextBlock x:Name="Info" VerticalAlignment="Center" Margin="12,0" FontSize="12"
+                       Foreground="{StaticResource SubBrush}" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+
+        <ScrollViewer x:Name="Scroll" Grid.Row="1" Margin="0,10" VerticalScrollBarVisibility="Auto"
+                      ScrollChanged="Scroll_Changed">
+            <Grid>
+                <TextBlock x:Name="Empty" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420"
+                           Foreground="{StaticResource SubBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                <ItemsControl x:Name="List" Margin="0,0,10,0">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel x:Name="Root" Margin="0,6" HorizontalAlignment="Left" MaxWidth="760">
+                                <TextBlock x:Name="Who" Text="{Binding AiName}" FontSize="11"
+                                           Foreground="{StaticResource SubBrush}" Margin="4,0,0,4"/>
+                                <Border x:Name="Bubble" Background="White" BorderBrush="{StaticResource LineBrush}"
+                                        BorderThickness="1" CornerRadius="10" Padding="13,10">
+                                    <StackPanel>
+                                        <!-- 思考过程：生成时展开，开始回答后自动收起，点标题可以再展开 -->
+                                        <Expander x:Name="ThinkBox" Visibility="Collapsed" IsExpanded="{Binding ThinkingOpen, Mode=TwoWay}">
+                                            <Expander.Header>
+                                                <TextBlock Text="思考过程" FontSize="12" Foreground="{StaticResource SubBrush}"/>
+                                            </Expander.Header>
+                                            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="2,0,0,0"
+                                                    Margin="6,6,0,4" Padding="10,0,0,0">
+                                                <TextBox x:Name="ThinkTxt" Style="{StaticResource PlainText}" Text="{Binding Thinking, Mode=OneWay}"
+                                                         FontSize="12" Foreground="{StaticResource SubBrush}"/>
+                                            </Border>
+                                        </Expander>
+                                        <TextBox x:Name="Txt" Style="{StaticResource PlainText}"
+                                                 Text="{Binding Content, Mode=OneWay}"/>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding ShowThinking}" Value="True">
+                                    <Setter TargetName="ThinkBox" Property="Visibility" Value="Visible"/>
+                                </DataTrigger>
+                                <!-- 还没有正文（只有思考过程）：正文那一块先不占地方 -->
+                                <DataTrigger Binding="{Binding HasContent}" Value="False">
+                                    <Setter TargetName="Txt" Property="Visibility" Value="Collapsed"/>
+                                </DataTrigger>
+                                <!-- 既没有正文、思考过程也不显示：整条不显示，免得留一个空气泡 -->
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding HasContent}" Value="False"/>
+                                        <Condition Binding="{Binding ShowThinking}" Value="False"/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="Root" Property="Visibility" Value="Collapsed"/>
+                                </MultiDataTrigger>
+                                <!-- 上级交下来的任务：靠左，淡黄色 -->
+                                <DataTrigger Binding="{Binding Role}" Value="user">
+                                    <Setter TargetName="Who" Property="Text"
+                                            Value="{Binding From, StringFormat=上级「{0}」交给它的任务}"/>
+                                    <Setter TargetName="Bubble" Property="Background" Value="#FFF7E3"/>
+                                    <Setter TargetName="Bubble" Property="BorderBrush" Value="#EFD9A7"/>
+                                </DataTrigger>
+                                <!-- 我自己说的话：靠右，蓝色 -->
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding Role}" Value="user"/>
+                                        <Condition Binding="{Binding From}" Value=""/>
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="Root" Property="HorizontalAlignment" Value="Right"/>
+                                    <Setter TargetName="Who" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="Bubble" Property="Background" Value="{StaticResource AccentBrush}"/>
+                                    <Setter TargetName="Bubble" Property="BorderBrush" Value="{StaticResource AccentBrush}"/>
+                                    <Setter TargetName="Txt" Property="Foreground" Value="White"/>
+                                </MultiDataTrigger>
+                                <!-- 它做了什么：一行灰色小字 -->
+                                <DataTrigger Binding="{Binding Role}" Value="tool">
+                                    <Setter TargetName="Who" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="Root" Property="Margin" Value="0,1"/>
+                                    <Setter TargetName="Bubble" Property="Background" Value="Transparent"/>
+                                    <Setter TargetName="Bubble" Property="BorderThickness" Value="0"/>
+                                    <Setter TargetName="Bubble" Property="Padding" Value="5,1"/>
+                                    <Setter TargetName="Txt" Property="Foreground" Value="{StaticResource SubBrush}"/>
+                                    <Setter TargetName="Txt" Property="FontSize" Value="12"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsError}" Value="True">
+                                    <Setter TargetName="Txt" Property="Foreground" Value="{StaticResource DangerBrush}"/>
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+        </ScrollViewer>
+
+        <Border Grid.Row="2" Background="{StaticResource SoftBrush}" BorderBrush="{StaticResource LineBrush}"
+                BorderThickness="1" CornerRadius="10" Padding="8">
+            <DockPanel>
+                <!-- 没在干活时是“发送”；在干活时，输入框空着是“停止”，写了字就是“打断并发送” -->
+                <Button x:Name="SendBtn" DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Content="发送"
+                        MinWidth="72" Height="34" VerticalAlignment="Bottom" Margin="8,0,0,0" Click="Send_Click"/>
+                <!-- 它在干活时才出现：不让它停下，等它做完手头这一步就把这句话交给它 -->
+                <Button x:Name="SteerBtn" DockPanel.Dock="Right" Content="插话" MinWidth="64" Height="34"
+                        VerticalAlignment="Bottom" Margin="8,0,0,0" Visibility="Collapsed" Click="Steer_Click"/>
+                <TextBox x:Name="Input" AcceptsReturn="True" TextWrapping="Wrap" BorderThickness="0"
+                         Background="Transparent" MinHeight="34" MaxHeight="150"
+                         VerticalScrollBarVisibility="Auto" VerticalContentAlignment="Center"
+                         PreviewKeyDown="Input_PreviewKeyDown" TextChanged="Input_TextChanged"
+                         ToolTip="Enter 发送，Shift + Enter 换行"/>
+            </DockPanel>
+        </Border>
+    </Grid>
+</UserControl>

@@ -1,0 +1,81 @@
+<UserControl x:Class="Workpanel.Views.WorkflowView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Workpanel">
+    <Grid Margin="14,0,14,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition/>
+        </Grid.RowDefinitions>
+
+        <DockPanel LastChildFill="False">
+            <Button x:Name="RunBtn" Style="{StaticResource PrimaryBtn}" Content="▶  运行工作流" Click="Run_Click"/>
+            <Button Content="＋ 添加步骤" Margin="8,0,0,0" Click="AddStep_Click"/>
+            <TextBlock x:Name="Status" VerticalAlignment="Center" Margin="14,0,0,0" Foreground="{StaticResource SubBrush}"/>
+            <TextBlock DockPanel.Dock="Right" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource SubBrush}"
+                       Text="提示词里可用 {{input}} 代表初始输入、{{prev}} 代表上一步的结果"/>
+        </DockPanel>
+
+        <ScrollViewer x:Name="Scroll" Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="0,0,10,20">
+                <Border Style="{StaticResource Card}" Background="{StaticResource SoftBrush}">
+                    <StackPanel>
+                        <TextBlock Text="初始输入" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                        <TextBox Text="{Binding WorkflowInput, UpdateSourceTrigger=PropertyChanged}"
+                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"/>
+                    </StackPanel>
+                </Border>
+
+                <ItemsControl ItemsSource="{Binding Steps}" AlternationCount="1000">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <StackPanel>
+                                <TextBlock Text="↓" HorizontalAlignment="Center" Foreground="{StaticResource SubBrush}"
+                                           FontSize="16" Margin="0,4"/>
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel>
+                                        <DockPanel>
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource FlatBtn}" Content="删除" Click="Delete_Click"/>
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource FlatBtn}" Content="下移" Click="Down_Click"/>
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource FlatBtn}" Content="上移" Click="Up_Click"/>
+                                            <ComboBox DockPanel.Dock="Right" Width="170" Margin="0,0,8,0"
+                                                      ItemsSource="{x:Static local:Store.AiChoices}"
+                                                      DisplayMemberPath="Name" SelectedValuePath="Id"
+                                                      SelectedValue="{Binding AiId}" ToolTip="不选时使用默认 AI"/>
+                                            <TextBlock DockPanel.Dock="Right" Text="执行的 AI" VerticalAlignment="Center"
+                                                       Foreground="{StaticResource SubBrush}" Margin="12,0,8,0"/>
+                                            <TextBox Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"
+                                                     Style="{StaticResource PlainText}" IsReadOnly="False" TextWrapping="NoWrap"
+                                                     FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center"
+                                                     ToolTip="点击修改步骤名称"/>
+                                        </DockPanel>
+
+                                        <TextBlock Text="给 AI 的提示词" Style="{StaticResource FieldLabel}"/>
+                                        <TextBox Text="{Binding Prompt, UpdateSourceTrigger=PropertyChanged}"
+                                                 AcceptsReturn="True" TextWrapping="Wrap" MinHeight="64"/>
+
+                                        <TextBlock Text="{Binding Status}" FontSize="12" Margin="0,10,0,0"
+                                                   Foreground="{StaticResource SubBrush}"/>
+
+                                        <Border Background="{StaticResource SoftBrush}" CornerRadius="8" Padding="12,10" Margin="0,6,0,0">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding Output}" Value="">
+                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBox Style="{StaticResource PlainText}" Text="{Binding Output, Mode=OneWay}"/>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

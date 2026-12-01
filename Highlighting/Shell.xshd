@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Workpanel syntax colors: bash / sh (also used for zsh, and by Dockerfile.xshd for RUN / CMD / ENTRYPOINT).
+  Only the color names matter: the app repaints every color from the user's color scheme by name.
+
+  How AvalonEdit applies these rules, and what that means here:
+    * Spans win over rules. Rules only fill the gaps between spans, and a rule's look-behind and ^ only
+      see back to the end of the previous token. So anything that needs to look further back (command
+      position, here-document tags, comments) is a span; a span with end="" is just a one-token span.
+    * A rule set's spans are searched over the rest of the line every time the rule set is entered
+      (once per line at the top level, once per token for nested rule sets), and a span's end is searched
+      again after every token inside it. To keep long lines fast: every span begin starts with a fixed
+      character or is anchored (\G, ^); the top level matches a plain "..." or ${...} in one go; nested
+      rule sets have no such one-go forms (they could fail on every complex token further along).
+    * A span's end is searched again after every nested span, and a one-line end is wrapped as "($|end)",
+      which is searched character by character: quadratic on a long line with many nested spans (escapes,
+      ${ in ${ ...). So ${...} and the "..." inside it are multiline="true" with an end anchored at the
+      current position, \G ... (?: end | $ ): it still ends on the same line, and every character where it
+      stops is the start of a nested span.
+    * Here-documents: the tags EOF END EOT EOL HEREDOC end exactly at their own tag line; any other
+      upper-case tag ends at the first line that is a bare upper-case word, other tags at the first line
+      that is a bare word. The first line stays code; the body is String.
+    * Keywords and builtins are colored only where a command can start.
+-->
+<SyntaxDefinition name="Shell" extensions=".sh;.bash;.zsh;.ksh" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="# comment"/>
+	<Color name="String" foreground="#A31515" exampleText="echo &quot;hello&quot;"/>
+	<Color name="Keyword" foreground="#AF00DB" exampleText="if then fi"/>
+	<Color name="Number" foreground="#098658" exampleText="42"/>
+	<Color name="Constant" foreground="#0000FF" exampleText="true"/>
+	<Color name="Function" foreground="#795E26" exampleText="echo"/>
+	<Color name="Variable" foreground="#001080" exampleText="$HOME"/>
+	<Color name="Punctuation" foreground="#4B5563" exampleText="| &amp;&amp; ;"/>
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="#!/bin/bash"/>
+
+	<RuleSet name="Escape">
+		<Span begin="\\" end="."/>
+	</RuleSet>
+
+	<RuleSet name="DQ">
+		<Span begin="\\" end="."/>
+		<Span color="Variable" ruleSet="BraceQ" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;]|\$(?![{(]))*)(?:\}|$)"/>
+		<Span color="Variable" ruleSet="Subst" multiline="true" begin="\$\(" end="\)"/>
+		<Span color="Variable" ruleSet="Escape" multiline="true" begin="`" end="`"/>
+		<Rule color="Variable">\$(?:[A-Za-z_]\w*|[0-9@*\#?$!\-])</Rule>
+	</RuleSet>
+
+	<!-- "..." inside ${ }: the same colors as DQ, but it ends at the end of the line, so its end is anchored (see
+	     "Speed" above). The end takes a plain $ too; it stops at \ ` $$ and at a $ that starts ${ $( or $name, and
+	     such a $ is one span (Variable) whose rule set Dollar takes what follows. (Dollar's spans need the $ right
+	     before them, so the Dollar span ends after one of them. A separate span for $name would search to the
+	     end of the line each time a string is entered.) -->
+	<RuleSet name="DQ1">
+		<Span begin="\\" end="."/>
+		<Span color="Variable" ruleSet="Escape" multiline="true" begin="`" end="`"/>
+		<Span color="Variable" begin="\$\$(?![{(])" end=""/>
+		<Span ruleSet="Dollar" end="">
+			<Begin color="Variable">\$(?=[{(A-Za-z_0-9@*\#?!\-])</Begin>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="Dollar">
+		<Span color="Variable" ruleSet="BraceQ" multiline="true" begin="\G(?&lt;=\$)\{" end="\G(?&gt;(?:[^}\\$&quot;]|\$(?![{(]))*)(?:\}|$)"/>
+		<Span color="Variable" ruleSet="Subst" multiline="true" begin="\G(?&lt;=\$)\(" end="\)"/>
+		<Span color="Variable" begin="\G(?&lt;=\$)(?:[A-Za-z_]\w*|[0-9@*\#?!\-])" end=""/>
+	</RuleSet>
+
+	<RuleSet name="Brace">
+		<Span begin="\\" end="."/>
+		<Span color="Variable" ruleSet="Brace" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;']|\$(?![{(]))*)(?:\}|$)"/>
+		<Span color="Variable" ruleSet="Subst" multiline="true" begin="\$\(" end="\)"/>
+		<Span color="String" ruleSet="DQ1" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$`]|\$(?![{(A-Za-z_0-9@*\#?!\-]|\$(?![{(])))*)(?:&quot;|$)"/>
+		<Span color="String" begin="'" end="'|$"/>
+	</RuleSet>
+
+	<RuleSet name="BraceQ">
+		<Span begin="\\" end="."/>
+		<Span color="Variable" ruleSet="BraceQ" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;]|\$(?![{(]))*)(?:\}|$)"/>
+		<Span color="Variable" ruleSet="Subst" multiline="true" begin="\$\(" end="\)"/>
+		<Span color="String" ruleSet="DQ1" multiline="true" begin="&quot;" end="\G(?&gt;(?:[^&quot;\\$`]|\$(?![{(A-Za-z_0-9@*\#?!\-]|\$(?![{(])))*)(?:&quot;|$)"/>
+	</RuleSet>
+
+	<RuleSet name="Subst">
+		<!-- here-documents and comments work inside $( ... ) too (an apostrophe in them is not a quote) -->
+		<Import ruleSet="Heredocs"/>
+		<Span color="Comment" begin="(?&lt;![^\s;|&amp;()])\#"/>
+		<Span begin="\\" end="."/>
+		<Span ruleSet="Subst" multiline="true" begin="\(" end="\)"/>
+		<Span color="String" ruleSet="DQ" multiline="true" begin="&quot;" end="&quot;"/>
+		<Span color="String" multiline="true" begin="'" end="'"/>
+		<Span color="Variable" ruleSet="Brace" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;']|\$(?![{(]))*)(?:\}|$)"/>
+	</RuleSet>
+
+	<RuleSet name="HD_EOF_Q">
+		<!-- the rest of the line that opened the here-document is still code -->
+		<!-- (\G with a character before it: only right where the here-document began) -->
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<!-- body lines, up to (not including) the line that is exactly the tag -->
+		<Span color="String" begin="^(?!\t*EOF$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_EOF_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*EOF$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_END_Q">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*END$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_END_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*END$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_EOT_Q">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*EOT$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_EOT_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*EOT$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_EOL_Q">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*EOL$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_EOL_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*EOL$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_HEREDOC_Q">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*HEREDOC$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_HEREDOC_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*HEREDOC$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_UPPER_Q">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*[A-Z_][A-Z0-9_]*$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_UPPER_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*[A-Z_][A-Z0-9_]*$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_OTHER_Q">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" begin="^(?!\t*[A-Za-z_][\w\-.]*$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="HD_OTHER_X">
+		<Span ruleSet="CodeRest" begin="\G(?&lt;=.)(?=.)" end="$"/>
+		<Span color="String" ruleSet="DQ" begin="^(?!\t*[A-Za-z_][\w\-.]*$)(?=.)" end="$"/>
+	</RuleSet>
+
+	<RuleSet name="CodeRest">
+		<!-- shebang -->
+		<Span color="Preprocessor" begin="^\#!"/>
+		<!-- comments start only where a word starts (not in $# or ${#x} or a#b) -->
+		<Span color="Comment" begin="(?&lt;![^\s;|&amp;()])\#"/>
+		<Span begin="\\" end="."/>
+		<!-- strings -->
+		<Span color="String" ruleSet="Escape" multiline="true" begin="\$'" end="'"/>
+		<Span color="String" multiline="true" begin="'" end="'"/>
+		<Span color="String" begin="&quot;[^&quot;\\$`]*&quot;" end=""/>
+		<Span color="String" begin="\$&quot;[^&quot;\\$`]*&quot;" end=""/>
+		<Span color="String" ruleSet="DQ" multiline="true" begin="\$?&quot;" end="&quot;"/>
+		<Span color="Variable" begin="\$\{[^{}\\$\&quot;'`]*\}" end=""/>
+		<Span color="Variable" ruleSet="Brace" multiline="true" begin="\$\{" end="\G(?&gt;(?:[^}\\$&quot;']|\$(?![{(]))*)(?:\}|$)"/>
+		<!-- function NAME -->
+		<Span color="Function">
+			<Begin color="Keyword">(?&lt;![^\s;|&amp;(){}])function[\t\x20]+(?=[^\s(){};|&amp;])</Begin>
+			<End>(?=[\s(){};|&amp;])|$</End>
+		</Span>
+		<!-- 'in' of for/select/case -->
+		<Span color="Keyword" begin="in(?![^\s;])(?&lt;=(?&lt;![\w\-])(?:for|select|case)[\t\x20]+\S+[\t\x20]+in)" end=""/>
+		<!-- reserved words and builtins, only where a command can start -->
+		<Span color="Keyword" begin="(?&lt;=(?:^|[;|&amp;(){!`]|(?&lt;![\w\-])(?:then|else|elif|if|do|while|until|time|sudo|exec|command|builtin|nohup|xargs|RUN|CMD|ENTRYPOINT|run))[\t\x20]*(?:[A-Za-z_]\w*=[^\s;|&amp;=]*[\t\x20]+){0,8})(?:continue|function|coproc|select|break|until|while|case|done|elif|else|esac|then|time|for|do|fi|if)(?![^\s;|&amp;()&lt;&gt;`])" end=""/>
+		<Span color="Function" begin="(?&lt;=(?:^|[;|&amp;(){!`]|(?&lt;![\w\-])(?:then|else|elif|if|do|while|until|time|sudo|exec|command|builtin|nohup|xargs|RUN|CMD|ENTRYPOINT|run))[\t\x20]*(?:[A-Za-z_]\w*=[^\s;|&amp;=]*[\t\x20]+){0,8})(?:(?:readarray|complete|readonly|builtin|command|compgen|declare|getopts|mapfile|suspend|typeset|unalias|caller|disown|enable|export|logout|printf|return|source|ulimit|alias|local|pushd|shift|shopt|times|umask|unset|dirs|echo|eval|exec|exit|hash|help|jobs|kill|popd|read|test|trap|type|wait|let|pwd|set|bg|cd|fg)|\.|\[)(?![^\s;|&amp;()&lt;&gt;`])" end=""/>
+		<!-- NAME() { -->
+		<Rule color="Function">(?&lt;![^\s;|&amp;(){}])[A-Za-z_][\w.:\-]*(?=[\t\x20]*\(\))</Rule>
+		<Rule color="Keyword">(?&lt;![^\s;|&amp;(!])\[\[(?=[\t\x20]|$)|(?&lt;=[\t\x20])\]\](?![^\s;|&amp;)])</Rule>
+		<Rule color="Function">(?&lt;=[\t\x20])\](?![^\s;|&amp;)])</Rule>
+		<Rule color="Constant">(?&lt;![^\s;|&amp;(){}!`=])(?:true|false)(?![^\s;|&amp;()&lt;&gt;`])</Rule>
+		<!-- NAME=value, NAME+=value, NAME[i]=value -->
+		<Rule color="Variable">(?&lt;![^\s;|&amp;(){}])[A-Za-z_]\w*(?=(?:\[[^\]\s]*\])?\+?=(?!=))</Rule>
+		<Rule color="Variable">\$(?:[A-Za-z_]\w*|[0-9@*\#?$!\-])</Rule>
+		<Rule color="Number">(?&lt;![\w.\-/:$@%+~^])(?&gt;0[xX][0-9A-Fa-f]+|\d+(?:\.\d+)?)(?![\w.\-/:@%+~^])</Rule>
+		<Rule color="Punctuation">\$\(\(?|[!=]=|=~|[|&amp;;&lt;&gt;(){}!`]+</Rule>
+	</RuleSet>
+
+	<!-- here-documents (in code and inside $( ... )): this span takes the &lt;&lt; when a tag follows (its look-ahead
+	     matches exactly where one of the tag patterns in HeredocTag does; the 120-character look-behind for (( runs
+	     only then); HeredocTag, right after the &lt;&lt;, picks the here-document. One begin pattern here instead of 14
+	     keeps every $( cheap to enter. -->
+	<RuleSet name="Heredocs">
+		<Span ruleSet="HeredocTag" multiline="true" end="">
+			<Begin color="Preprocessor">&lt;&lt;(?&lt;!&lt;&lt;&lt;)(?=-?[\t\x20]*(?:'[^'\s]+'|"[^"\s]+"|\\[A-Za-z_]\w*|[A-Z_][A-Z0-9_]*(?!\w)|[A-Za-z_]\w*(?![\w'"])))(?&lt;!\(\([^)]{0,120}&lt;&lt;)</Begin>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="HeredocTag">
+		<!-- here-documents: quoted tags first (no expansion in the body), common tags before the generic ones -->
+		<Span ruleSet="HD_EOF_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'EOF'|"EOF"|\\EOF)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOF$</End>
+		</Span>
+		<Span ruleSet="HD_EOF_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*EOF(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOF$</End>
+		</Span>
+		<Span ruleSet="HD_END_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'END'|"END"|\\END)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*END$</End>
+		</Span>
+		<Span ruleSet="HD_END_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*END(?!\w)</Begin>
+			<End color="Preprocessor">^\t*END$</End>
+		</Span>
+		<Span ruleSet="HD_EOT_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'EOT'|"EOT"|\\EOT)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOT$</End>
+		</Span>
+		<Span ruleSet="HD_EOT_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*EOT(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOT$</End>
+		</Span>
+		<Span ruleSet="HD_EOL_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'EOL'|"EOL"|\\EOL)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOL$</End>
+		</Span>
+		<Span ruleSet="HD_EOL_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*EOL(?!\w)</Begin>
+			<End color="Preprocessor">^\t*EOL$</End>
+		</Span>
+		<Span ruleSet="HD_HEREDOC_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'HEREDOC'|"HEREDOC"|\\HEREDOC)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*HEREDOC$</End>
+		</Span>
+		<Span ruleSet="HD_HEREDOC_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*HEREDOC(?!\w)</Begin>
+			<End color="Preprocessor">^\t*HEREDOC$</End>
+		</Span>
+		<Span ruleSet="HD_UPPER_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'[A-Z_][A-Z0-9_]*'|"[A-Z_][A-Z0-9_]*"|\\[A-Z_][A-Z0-9_]*)(?!\w)</Begin>
+			<End color="Preprocessor">^\t*[A-Z_][A-Z0-9_]*$</End>
+		</Span>
+		<Span ruleSet="HD_UPPER_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*[A-Z_][A-Z0-9_]*(?!\w)</Begin>
+			<End color="Preprocessor">^\t*[A-Z_][A-Z0-9_]*$</End>
+		</Span>
+		<Span ruleSet="HD_OTHER_Q" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*(?:'[^'\s]+'|\"[^\"\s]+\"|\\[A-Za-z_]\w*)</Begin>
+			<End color="Preprocessor">^\t*[A-Za-z_][\w\-.]*$</End>
+		</Span>
+		<Span ruleSet="HD_OTHER_X" multiline="true">
+			<Begin color="Preprocessor">\G-?[\t\x20]*[A-Za-z_]\w*(?![\w'\"])</Begin>
+			<End color="Preprocessor">^\t*[A-Za-z_][\w\-.]*$</End>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="Code">
+		<Import ruleSet="Heredocs"/>
+		<Import ruleSet="CodeRest"/>
+	</RuleSet>
+
+	<RuleSet>
+		<Import ruleSet="Code"/>
+	</RuleSet>
+</SyntaxDefinition>

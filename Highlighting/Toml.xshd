@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TOML (Cargo.toml, pyproject.toml, config.toml).
+     Colors are placeholders: the app repaints every color by name from the color scheme of the user.
+     Tables and keys are "token spans" (end="" closes them at once): span begin regexes see the whole line,
+     a plain <Rule> only sees the text after the previous token. -->
+<SyntaxDefinition name="Toml" extensions=".toml" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+  <Color name="Comment" foreground="#008000" exampleText="# comment"/>
+  <Color name="Tag" foreground="#800000" fontWeight="bold" exampleText="[package]"/>
+  <Color name="Attribute" foreground="#E50000" exampleText="name = &quot;x&quot;"/>
+  <Color name="String" foreground="#A31515" exampleText="name = &quot;text&quot;"/>
+  <Color name="Number" foreground="#098658" exampleText="version = 1979-05-27"/>
+  <Color name="Constant" foreground="#0000FF" exampleText="enabled = true"/>
+  <Color name="Punctuation" foreground="#6E6E6E" exampleText="= [ ] { } ,"/>
+
+  <RuleSet name="Basic">
+    <Span begin="\\" end="."/>
+  </RuleSet>
+
+  <RuleSet name="Literal"/>
+
+  <RuleSet>
+    <!-- # comment (outside strings) -->
+    <Span color="Comment"><Begin>\#</Begin></Span>
+    <!-- [table] / [[array.of.tables]] / [a."b.c".d] at the start of a line -->
+    <Span color="Tag" end=""><Begin>\[(?&lt;=^\s*\[)\[?\s*(?:(?&gt;[A-Za-z0-9_\-]+)|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:(?&gt;[A-Za-z0-9_\-]+)|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*\]\]?(?=\s*(?:\#|$))</Begin></Span>
+    <!-- keys before = : bare, quoted, dotted (a.b.c), also inside inline tables { a = 1 } -->
+    <Span color="Attribute" end=""><Begin>(?&lt;=^\s*|[{,]\s*)(?:(?&gt;[A-Za-z0-9_\-]+)|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:(?&gt;[A-Za-z0-9_\-]+)|"(?:[^"\\]|\\.)*"|'[^']*'))*(?=\s*=)</Begin></Span>
+    <!-- strings: multi-line first -->
+    <Span color="String" ruleSet="Basic" multiline="true"><Begin>"""</Begin><End>"""(?!")</End></Span>
+    <Span color="String" ruleSet="Literal" multiline="true"><Begin>'''</Begin><End>'''(?!')</End></Span>
+    <Span color="String" ruleSet="Literal"><Begin>"</Begin><End>"(?&lt;=[^\\](?:\\\\)*")</End></Span>
+    <Span color="String" ruleSet="Literal"><Begin>'</Begin><End>'</End></Span>
+
+    <Keywords color="Constant">
+      <Word>true</Word>
+      <Word>false</Word>
+    </Keywords>
+    <!-- numbers (1_000, 0xFF, 0o755, 0b1010, 6.626e-34, inf, nan) and dates / times -->
+    <Rule color="Number">(?&lt;![\w.+\-])(?:[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[Tt ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:[Zz]|[+\-][0-9]{2}:[0-9]{2})?)?|[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?|[+\-]?0x[0-9a-fA-F](?:_?[0-9a-fA-F])*|[+\-]?0o[0-7](?:_?[0-7])*|[+\-]?0b[01](?:_?[01])*|[+\-]?(?:inf|nan)|[+\-]?[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+\-]?[0-9](?:_?[0-9])*)?)(?![\w.:\-])</Rule>
+    <Rule color="Punctuation">[=\[\]{},.]</Rule>
+  </RuleSet>
+</SyntaxDefinition>

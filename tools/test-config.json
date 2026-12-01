@@ -1,0 +1,60 @@
+{
+  "Version": 2,
+  "DefaultAiId": "a1",
+  "ViewAllDescendants": true,
+  "ShowThinking": false,
+  "RequireReview": false,
+  "VsCode": { "EditorPath": "__TOOLS__\\fake-editor.cmd", "BridgeEnabled": false },
+  "Ais": [
+    { "Id": "a1", "Name": "模拟GPT", "Protocol": "openai", "BaseUrl": "http://127.0.0.1:18765/v1", "Model": "mock-gpt", "Temperature": 0.5, "MaxTokens": 0, "Enabled": true, "SupportsTools": true },
+    { "Id": "a2", "Name": "模拟Claude", "Protocol": "anthropic", "BaseUrl": "http://127.0.0.1:18765", "Model": "claude-opus-5-5", "SystemPrompt": "你是测试助手", "Enabled": true, "SupportsTools": true },
+    { "Id": "a3", "Name": "坏掉的AI", "Protocol": "openai", "BaseUrl": "http://127.0.0.1:18765/v1", "Model": "mock-error", "Enabled": true },
+    { "Id": "a4", "Name": "NoKey", "Protocol": "openai", "BaseUrl": "https://example.invalid/v1", "Model": "nokey-model", "Enabled": true },
+    { "Id": "a5", "Name": "mock-dsh", "Protocol": "acp", "Command": "python", "Args": ["__TOOLS__\\mock_acp.py"], "Enabled": true },
+    { "Id": "a6", "Name": "mock-claude", "Protocol": "claude-code", "Command": "__TOOLS__\\mock-claude.cmd", "Enabled": true },
+    { "Id": "a7", "Name": "mock-plan", "Protocol": "claude-code", "PlanMode": true, "Command": "__TOOLS__\\mock-claude.cmd",
+      "BaseUrl": "http://127.0.0.1:18765/plan", "Model": "mock-plan-model", "Enabled": true }
+  ],
+  "Agents": [
+    { "Id": "g1", "Name": "总管", "Role": "安排分工", "AiId": "a1", "ParentId": "", "X": 330, "Y": 50,
+      "CodeAccess": "WriteConfirm", "WorkDir": "__WORKDIR__", "AllowCommands": true, "EditorAccess": true,
+      "McpServerIds": ["m1", "m2", "m3", "m4"] },
+    { "Id": "g2", "Name": "写手", "Role": "写作", "AiId": "a2", "ParentId": "g1", "X": 170, "Y": 210 },
+    { "Id": "g3", "Name": "测试员", "Role": "测试", "AiId": "a1", "ParentId": "g1", "X": 490, "Y": 210 },
+    { "Id": "g4", "Name": "nokey-agent", "Role": "", "AiId": "a4", "ParentId": "", "X": 40, "Y": 420 },
+    { "Id": "g5", "Name": "dsh-agent", "Role": "external agent, may only look", "AiId": "a5", "ParentId": "", "X": 40, "Y": 520,
+      "CodeAccess": "ReadOnly" },
+    { "Id": "g6", "Name": "dsh-sub", "Role": "external agent under the boss", "AiId": "a5", "ParentId": "g1", "X": 40, "Y": 620,
+      "CodeAccess": "WriteConfirm", "WorkDir": "__WORKDIR__", "AllowCommands": false, "McpServerIds": ["m1", "m3"] },
+    { "Id": "g7", "Name": "cc-agent", "Role": "claude code, no permissions at all", "AiId": "a6", "ParentId": "", "X": 240, "Y": 420 },
+    { "Id": "g8", "Name": "cc-sub", "Role": "claude code under the boss", "AiId": "a6", "ParentId": "g1", "X": 240, "Y": 520,
+      "CodeAccess": "WriteConfirm", "WorkDir": "__WORKDIR__", "AllowCommands": false, "McpServerIds": ["m1", "m3"],
+      "AcpSessionId": "00000000-0000-0000-0000-000000000000", "AcpSessionAi": "a6" },
+    { "Id": "g9", "Name": "plan-agent", "Role": "claude code on another provider's subscription plan", "AiId": "a7", "ParentId": "", "X": 440, "Y": 420 },
+    { "Id": "g10", "Name": "cc-ops", "Role": "claude code that may only look at the first server", "AiId": "a6", "ParentId": "", "X": 440, "Y": 520,
+      "Servers": [ { "ServerId": "s1", "Access": "ReadOnly" } ] },
+    { "Id": "g11", "Name": "cc-panel", "Role": "claude code that may look at and change the panel", "AiId": "a6", "ParentId": "", "X": 440, "Y": 620,
+      "PanelAccess": true },
+    { "Id": "g12", "Name": "sched-bot", "Role": "runs scheduled tasks; may look at the whole test folder", "AiId": "a1", "ParentId": "", "X": 640, "Y": 420,
+      "CodeAccess": "ReadOnly", "WorkDir": "__OUT__" },
+    { "Id": "g13", "Name": "cc-boss", "Role": "claude code that may ask for subordinates of its own", "AiId": "a6", "ParentId": "", "X": 640, "Y": 520,
+      "CanCreateSubordinates": true }
+  ],
+  "Schedules": [
+    { "Id": "t1", "Name": "CATCH-UP", "AgentId": "g12", "Prompt": "SCHED-CATCHUP", "Repeat": "daily",
+      "At": "2020-01-01T09:00:00", "Since": "2020-01-01T00:00:00", "Enabled": true }
+  ],
+  "Servers": [
+    { "Id": "s1", "Name": "test-box", "Host": "127.0.0.1", "Port": 18722, "User": "tester", "Auth": "password",
+      "PasswordProtected": "__SRVPASS__", "StartDir": "/" },
+    { "Id": "s2", "Name": "second-box", "Host": "127.0.0.1", "Port": 18723, "User": "tester", "Auth": "password",
+      "PasswordProtected": "__SRVPASS__", "StartDir": "/" }
+  ],
+  "McpServers": [
+    { "Id": "m1", "Name": "mock", "Transport": "stdio", "Command": "python", "Args": ["__TOOLS__\\mock_mcp.py"], "Enabled": true, "AutoApprove": false },
+    { "Id": "m2", "Name": "mockmodern", "Transport": "stdio", "Command": "python", "Args": ["__TOOLS__\\mock_mcp.py", "modern"], "Enabled": true, "AutoApprove": true },
+    { "Id": "m3", "Name": "mockhttp", "Transport": "http", "Url": "http://127.0.0.1:18765/mcp", "Enabled": true, "AutoApprove": true },
+    { "Id": "m4", "Name": "legacyhttp", "Transport": "http", "Url": "http://127.0.0.1:18765/mcp-legacy", "Enabled": true, "AutoApprove": true }
+  ],
+  "Sections": []
+}

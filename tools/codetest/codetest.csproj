@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 测试用的小程序：不开窗口，直接拿工作台的代码检查和上色规则来跑（查一大批文件、做“故意改坏”的测试、看每个词上的什么色）。
+       不随工作台发布。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Workpanel</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultPageItems>false</EnableDefaultPageItems>
+    <HlDir Condition="'$(HlDir)' == ''">..\..\Highlighting</HlDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Compile Include="Program.cs" />
+    <!-- 工作台的代码框（语言识别、上色、语法检查）整个文件夹 -->
+    <Compile Include="..\..\Code\*.cs" LinkBase="Shared" />
+    <!-- 上色规则默认用工作台的；dotnet build -p:HlDir=别的文件夹 可以换一套（改规则前后比较用） -->
+    <EmbeddedResource Include="$(HlDir)\*.xshd" LogicalName="hl/%(Filename).xshd" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Acornima" Version="1.9.2" />
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+
+</Project>

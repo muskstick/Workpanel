@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Nginx configuration (nginx.conf, sites-available/*, conf.d/*.conf, snippets).
+  Colors are placeholders: the app repaints every color by name from the user's color scheme.
+  Regex notes: element content is compiled with IgnorePatternWhitespace (escape # and spaces there);
+  span begin/end regexes see the whole line, Rule regexes only see the text after the previous match.
+-->
+<SyntaxDefinition name="Nginx" extensions=".nginx" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" />
+	<Color name="String" foreground="#A31515" />
+	<Color name="Keyword" foreground="#0000FF" />
+	<Color name="Function" foreground="#795E26" />
+	<Color name="Variable" foreground="#001080" />
+	<Color name="Attribute" foreground="#E50000" />
+	<Color name="Number" foreground="#098658" />
+	<Color name="Constant" foreground="#0451A5" />
+	<Color name="Punctuation" foreground="#555555" />
+
+	<!-- inside quotes: variables (nginx expands $vars in both quote styles) -->
+	<RuleSet name="InString">
+		<Rule color="Variable">\$(?:\{\w+\}|\w+)</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<!-- # starts a comment only at the start of a token (not inside a word or a quoted string) -->
+		<Span color="Comment">
+			<Begin>(?&lt;![^\s;{}])\#</Begin>
+		</Span>
+
+		<!--
+		  Backslash escapes are handled by the end regex (a quote not preceded by an odd number of backslashes)
+		  instead of a nested escape span: a nested span's begin is searched to the end of the line for every
+		  string, which is quadratic on long lines with many strings.
+		  The quote comes first and the look-behind (the backslashes in front of it) runs only at a quote: with
+		  the look-behind first it ran at every character and went back over the whole run of backslashes there,
+		  quadratic on a long run of backslashes.
+		-->
+		<Span color="String" ruleSet="InString">
+			<Begin>"</Begin>
+			<End>"(?&lt;=(?&lt;!\\)(?:\\\\)*")</End>
+		</Span>
+		<Span color="String" ruleSet="InString">
+			<Begin>'</Begin>
+			<End>'(?&lt;=(?&lt;!\\)(?:\\\\)*')</End>
+		</Span>
+
+		<!--
+		  Directive position: line start, or after ; { } (but not the braces of ${name} or of a regex {2,3}).
+		  Block names first (same start position: the earlier span wins), then any other directive name.
+		  end="" ends the span right after its begin, so only the name is colored.
+		-->
+		<Span color="Keyword" end="">
+			<Begin>
+				(?=[a-z])
+				(?&lt;= ^\s* | ;\s* | (?&lt;!\$)\{\s* | (?&lt;!\{[\w,]*)\}\s* )
+				(?:http|server|location|upstream|events|stream|map|if|types|geo|split_clients|limit_except|mail|charset_map|match)
+				(?![\w.+/=-])
+			</Begin>
+		</Span>
+		<Span color="Function" end="">
+			<Begin>
+				(?=[A-Za-z_])
+				(?&lt;= ^\s* | ;\s* | (?&lt;!\$)\{\s* | (?&lt;!\{[\w,]*)\}\s* )
+				(?>[A-Za-z_][\w.+/-]*)
+				(?!=)
+			</Begin>
+		</Span>
+
+		<Rule color="Variable">\$(?:\{\w+\}|\w+)</Rule>
+
+		<!-- key=value arguments: weight=5 keys_zone=one:10m ipv6only=on -->
+		<Rule color="Attribute">(?&lt;=\s)(?>[A-Za-z_][\w-]*)(?==)</Rule>
+
+		<Rule color="Constant">(?&lt;![\w.$/-])(?:on|off)(?![\w.-])</Rule>
+
+		<!-- 80 443 1.1 127.0.0.1 10m 1s 30d 1k 512M 100ms 10r/s -->
+		<Rule color="Number">(?&lt;![\w.$-])(?>\d+(?:\.\d+)*)(?:ms|r/s|r/m|[kKmMgGsShHdDwWyY])?(?![\w.])</Rule>
+
+		<!-- location / if modifiers and operators: = ~ ~* ^~ != !~ !~* -->
+		<Rule color="Punctuation">(?&lt;=\s)(?:=|!=|~\*?|!~\*?|\^~)(?=\s)</Rule>
+		<Rule color="Punctuation">[{};()]</Rule>
+	</RuleSet>
+</SyntaxDefinition>

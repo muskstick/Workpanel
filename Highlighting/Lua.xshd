@@ -1,0 +1,160 @@
+<?xml version="1.0"?>
+<!-- Lua (5.1 - 5.4, LuaJIT, OpenResty, Neovim). Colors are placeholders: the app repaints every named color from the user's color scheme.
+     Regexes in <Begin>/<End>/<Rule> elements are written with IgnorePatternWhitespace: "#" and spaces must be escaped. -->
+<SyntaxDefinition name="Lua" extensions=".lua;.rockspec;.luacheckrc" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="-- comment" />
+	<Color name="String" foreground="#A31515" exampleText="local s = &quot;text&quot;" />
+	<Color name="Keyword" foreground="#AF00DB" exampleText="local function f() end" />
+	<Color name="Number" foreground="#098658" exampleText="x = 0x1F + 1e3" />
+	<Color name="Constant" foreground="#0000FF" exampleText="x = nil" />
+	<Color name="Function" foreground="#795E26" exampleText="print(string.format(&quot;%d&quot;, n))" />
+	<Color name="Attribute" foreground="#0451A5" exampleText="{ silent = true }" />
+	<Color name="Punctuation" foreground="#4B5563" exampleText="#t .. ... ~=" />
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="#!/usr/bin/env lua" />
+
+	<RuleSet name="Escapes">
+		<Span color="String" begin="\\" end="." />
+	</RuleSet>
+
+	<!-- name after "function": function M.util.helper(), function obj:method() -->
+	<RuleSet name="FunctionName">
+		<Rule color="Punctuation">[.:]</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<!-- shebang (Lua skips a first line starting with #) -->
+		<Span color="Preprocessor">
+			<Begin>^\#!</Begin>
+		</Span>
+
+		<!-- long comments: two dashes then [[ ]], [=[ ]=] or [==[ ]==] (listed before the line comment, same start) -->
+		<Span color="Comment" multiline="true">
+			<Begin>--\[\[</Begin>
+			<End>\]\]</End>
+		</Span>
+		<Span color="Comment" multiline="true">
+			<Begin>--\[=\[</Begin>
+			<End>\]=\]</End>
+		</Span>
+		<Span color="Comment" multiline="true">
+			<Begin>--\[==\[</Begin>
+			<End>\]==\]</End>
+		</Span>
+		<Span color="Comment">
+			<Begin>--</Begin>
+		</Span>
+
+		<!-- long strings [[ ]] [=[ ]=] [==[ ]==]: no escapes, may span lines -->
+		<Span color="String" multiline="true">
+			<Begin>\[\[</Begin>
+			<End>\]\]</End>
+		</Span>
+		<Span color="String" multiline="true">
+			<Begin>\[=\[</Begin>
+			<End>\]=\]</End>
+		</Span>
+		<Span color="String" multiline="true">
+			<Begin>\[==\[</Begin>
+			<End>\]==\]</End>
+		</Span>
+
+		<!-- short strings: one line, backslash escapes. multiline="true" with an end anchored at the current position
+		     (\G ... (?: quote | $ )): it still ends at the end of the line, but AvalonEdit can re-search it cheaply after every
+		     escape; a plain one-line end made long lines full of escapes ("\65\66\67...") quadratic. -->
+		<Span color="String" ruleSet="Escapes" multiline="true">
+			<Begin>"</Begin>
+			<End>\G[^"\\]*(?:"|$)</End>
+		</Span>
+		<Span color="String" ruleSet="Escapes" multiline="true">
+			<Begin>'</Begin>
+			<End>\G[^'\\]*(?:'|$)</End>
+		</Span>
+
+		<!-- function name: function foo(), local function foo(), function M.a.b:c() -->
+		<Span color="Function" ruleSet="FunctionName">
+			<Begin color="Keyword">\bfunction\s+</Begin>
+			<End>(?=[\s(])</End>
+		</Span>
+
+		<!-- call with a string argument: require "x", use 'plugin', vim.cmd [[ ... ]].
+		     A span (not a rule) because rules cannot look ahead into the string that follows. -->
+		<Span color="Function" end="">
+			<Begin>
+				\b(?!(?:and|or|not|return|then|else|elseif|in|do|until|local|if|while|repeat|end|break|goto|for|function|true|false|nil)\b)
+				[A-Za-z_]\w* (?=[ \t]*(?:["']|\[=*\[))
+			</Begin>
+		</Span>
+
+		<!-- Lua 5.4 variable attributes: local x &lt;const&gt; = 1, local f &lt;close&gt; = ... -->
+		<Rule color="Attribute">
+			&lt;\s*(?:const|close)\s*&gt;
+		</Rule>
+
+		<Keywords color="Keyword">
+			<Word>and</Word>
+			<Word>break</Word>
+			<Word>do</Word>
+			<Word>else</Word>
+			<Word>elseif</Word>
+			<Word>end</Word>
+			<Word>for</Word>
+			<Word>function</Word>
+			<Word>goto</Word>
+			<Word>if</Word>
+			<Word>in</Word>
+			<Word>local</Word>
+			<Word>not</Word>
+			<Word>or</Word>
+			<Word>repeat</Word>
+			<Word>return</Word>
+			<Word>then</Word>
+			<Word>until</Word>
+			<Word>while</Word>
+		</Keywords>
+
+		<Rule color="Constant">
+			(?&lt;![.:]) \b(?:true|false|nil|self|_G|_ENV|_VERSION)\b
+		</Rule>
+
+		<!-- key inside a table constructor on the same line: { noremap = true, silent = true };
+		     not the second name of "local ok, err = ..." / "x, y = y, x".
+		     Cheap tests first (a name followed by "="), so the line-start lookbehind runs only for those. -->
+		<Rule color="Attribute">
+			\b(?=[A-Za-z_]\w*[ \t]*=(?!=))
+			(?&lt;=[{,][ \t]*)
+			(?&lt;! ^[ \t]*(?:local[ \t]+)? [\w.\[\]"']+ (?:[ \t]*,[ \t]*[\w.\[\]"']+)* [ \t]*,[ \t]* )
+			[A-Za-z_]\w*
+		</Rule>
+
+		<!-- function stored in a variable or field: M.setup = function(opts) -->
+		<Rule color="Function">
+			\b[A-Za-z_]\w* (?=\s*=\s*function\b)
+		</Rule>
+
+		<!-- standard library, common globals, OpenResty's ngx and Neovim's vim (not as a field: t.type, not assigned: type = 1) -->
+		<Rule color="Function">
+			(?&lt;![.:]) \b
+			(?: print|pairs|ipairs|type|tostring|tonumber|require|pcall|xpcall|error|assert|select|next
+			| setmetatable|getmetatable|rawget|rawset|rawequal|rawlen|unpack|load|loadstring|loadfile|dofile|collectgarbage|module|setfenv|getfenv
+			| string|table|math|os|io|coroutine|debug|utf8|package|bit|bit32|jit|ffi
+			| ngx|vim
+			) \b
+			(?!\s*=(?!=))
+		</Rule>
+
+		<!-- call site: f(x), obj:method(x), require "mod", setup { ... }, vim.cmd [[ ... ]] -->
+		<Rule color="Function">
+			\b[A-Za-z_]\w* (?=\s*(?:[("'{]|\[=*\[))
+		</Rule>
+
+		<!-- numbers: hex with optional fraction and binary exponent, decimal floats and exponents -->
+		<Rule color="Number">
+			\b0[xX] (?: [0-9a-fA-F]+ (?:\.(?!\.)[0-9a-fA-F]*)? | \.[0-9a-fA-F]+ ) (?:[pP][+-]?[0-9]+)?
+			| (?: \b[0-9]+ (?:\.(?!\.)[0-9]*)? | (?&lt;![\w.])\.[0-9]+ ) (?:[eE][+-]?[0-9]+)?
+		</Rule>
+
+		<Rule color="Punctuation">
+			\.\.\.? | \.(?![0-9]) | [-+*/%^\#&amp;|~&lt;&gt;=(){}\[\];:,]+
+		</Rule>
+	</RuleSet>
+</SyntaxDefinition>

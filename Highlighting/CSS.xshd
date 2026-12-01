@@ -1,0 +1,77 @@
+<?xml version="1.0"?>
+<!--
+  Workpanel: CSS (also used for SCSS / Less). A copy of AvalonEdit's built-in "CSS" definition (CSS-Mode) that colors
+  the same, rewritten to stay fast on very long lines (AvalonEdit colors on the UI thread). The colors below are
+  the built-in ones; the app repaints every color by its name from the user's color scheme (a <Begin>/<End> element
+  without a color is painted as Punctuation, a span without one as String).
+  Regexes in <Begin>/<End>/<Rule> elements are written with IgnorePatternWhitespace: "#" and spaces must be escaped.
+
+  What is different from the built-in one, and why: the value after ":" in a { } block ended with "\;|(?=\})". A
+  pattern that does not start with a plain character is tried at every position one by one (about 100 times slower
+  than looking for a character), and AvalonEdit searched it again after every string in the value, so a long line
+  like {"a":{"a": ... or { "a": "b": "c" ... froze the app for minutes. The end is now only tried where the engine
+  stands, and everything in a value is a span: strings, the ";" that ends it (in the color the end had), and runs of
+  other characters (in the value color). So the end is tried right after each of them, exactly where the built-in
+  one would have found the ";" or the "}". The end has no color of its own (it is empty): AvalonEdit removes an
+  empty colored piece from the line's list by searching the whole list, which was quadratic on long minified lines.
+-->
+<SyntaxDefinition name="CSS" extensions=".css" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="Gray" exampleText="/* comment */" />
+	<Color name="String" foreground="Green" exampleText="body { background: url(&quot;image.png&quot;) }" />
+	<Color name="Selector" foreground="DarkBlue" fontWeight="bold" exampleText="div p" />
+	<Color name="Class" foreground="DarkMagenta" exampleText="#para" />
+	<Color name="Property" foreground="Red" exampleText="p { color: red; }" />
+	<Color name="Value" foreground="Blue" exampleText="p { color: red; }" />
+	<Color name="CurlyBraces" foreground="Black" exampleText="{ }" />
+	<Color name="Colon" foreground="Black" exampleText=":" />
+	<RuleSet ignoreCase="true">
+		<Span color="Comment" multiline="true">
+			<Begin>/\*</Begin>
+			<End>\*/</End>
+		</Span>
+		<Span
+			color="Property"
+			multiline="true"
+			ruleSet="CSSBlock">
+			<Begin color="CurlyBraces">\{</Begin>
+			<End color="CurlyBraces">\}</End>
+		</Span>
+		<Span color="Class">
+			<Begin>\#</Begin>
+			<End>\s</End>
+		</Span>
+		<Rule color="Selector">[\d\w]</Rule>
+	</RuleSet>
+
+	<RuleSet name="CSSBlock">
+		<Span color="Comment" multiline="true">
+			<Begin>/\*</Begin>
+			<End>\*/</End>
+		</Span>
+		<!-- the value: ends right after its ";" or right before the "}" of the block -->
+		<Span color="Value" multiline="true" ruleSet="CSSValue" end="\G(?&lt;=;)|\G(?=\})">
+			<Begin color="Colon">\:</Begin>
+		</Span>
+	</RuleSet>
+
+	<!-- Nothing may start right after the ";" (?<!;): there the value ends, and AvalonEdit would rather start a span
+	     than end one at the same place. -->
+	<RuleSet name="CSSValue">
+		<Span color="String" multiline="true">
+			<Begin>(?&lt;!;)"</Begin>
+			<End>"</End>
+			<RuleSet>
+				<Span begin="\\" end="." />
+			</RuleSet>
+		</Span>
+		<Span color="String" multiline="true">
+			<Begin>(?&lt;!;)'</Begin>
+			<End>'</End>
+			<RuleSet>
+				<Span begin="\\" end="." />
+			</RuleSet>
+		</Span>
+		<Span color="CurlyBraces" begin="(?&lt;!;);" end="\G" />
+		<Span color="Value" begin="(?&lt;!;)[^&quot;';}]+" end="\G" />
+	</RuleSet>
+</SyntaxDefinition>

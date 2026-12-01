@@ -1,0 +1,165 @@
+<UserControl x:Class="Workpanel.Views.McpView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Margin="24,12,24,20">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="290"/>
+            <ColumnDefinition/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 已添加的服务 -->
+        <Border Style="{StaticResource Card}" Padding="12">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="已添加的 MCP 服务" FontWeight="SemiBold" FontSize="14" Margin="4,2,0,8"/>
+                <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                    <Button x:Name="McpAddBtn" Style="{StaticResource PrimaryBtn}" Content="＋ 添加 MCP 服务" Click="Add_Click"/>
+                    <Button x:Name="ImportBtn" Content="从 JSON 配置导入…" Margin="0,6,0,0" Click="Import_Click"
+                            ToolTip="很多 MCP 服务的说明里会给一段 mcpServers 配置，粘贴进来即可"/>
+                    <TextBlock TextWrapping="Wrap" FontSize="11" Margin="4,12,4,0" Foreground="{StaticResource SubBrush}"
+                               Text="MCP 服务是给 AI 提供额外工具的外部程序或网站。它能做什么由它自己决定，工作台只能决定“谁可以用它”和“用之前要不要问你”。请只添加你信任的来源。"/>
+                </StackPanel>
+
+                <Grid>
+                    <TextBlock x:Name="EmptyHint" TextWrapping="Wrap" Margin="4,6" Foreground="{StaticResource SubBrush}"
+                               Text="还没有添加任何服务。添加之后，还要到「AI 团队」里勾选哪些主体可以用它。"/>
+                    <ListBox x:Name="ServerList" BorderThickness="0" Background="Transparent"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             SelectionChanged="ServerList_SelectionChanged">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="B" Background="Transparent" CornerRadius="8" Padding="10,8" Margin="0,2">
+                                                <ContentPresenter/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="B" Property="Background" Value="{StaticResource SoftBrush}"/>
+                                                </Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="B" Property="Background" Value="#E9EFFF"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <StackPanel x:Name="Info">
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="StatusLine" Text="{Binding Status}" FontSize="11" Margin="0,2,0,0"
+                                               Foreground="{StaticResource SubBrush}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding State}" Value="Connected">
+                                        <Setter TargetName="StatusLine" Property="Foreground" Value="#1E8E4E"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding State}" Value="Failed">
+                                        <Setter TargetName="StatusLine" Property="Foreground" Value="{StaticResource DangerBrush}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Enabled}" Value="False">
+                                        <Setter TargetName="Info" Property="Opacity" Value="0.45"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </Grid>
+            </DockPanel>
+        </Border>
+
+        <!-- 选中服务的设置 -->
+        <Border Grid.Column="1" Style="{StaticResource Card}" Margin="14,0,0,0" Padding="0">
+            <Grid>
+                <TextBlock x:Name="NoSelection" Text="在左侧选择一个服务，或添加一个新的。"
+                           Foreground="{StaticResource SubBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+
+                <ScrollViewer x:Name="Form" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <Grid Margin="22,16,22,22">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MaxWidth="700"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition/>
+                                    <ColumnDefinition Width="14"/>
+                                    <ColumnDefinition/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel>
+                                    <TextBlock Text="名称（自己起，方便辨认）" Style="{StaticResource FieldLabel}" Margin="0,0,0,5"/>
+                                    <TextBox x:Name="McpNameBox" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="连接方式" Style="{StaticResource FieldLabel}" Margin="0,0,0,5"/>
+                                    <ComboBox x:Name="TransportBox" SelectedValuePath="Tag" SelectedValue="{Binding Transport}"
+                                              SelectionChanged="Transport_Changed">
+                                        <ComboBoxItem Tag="stdio" Content="在本机启动一个程序（最常见）"/>
+                                        <ComboBoxItem Tag="http" Content="连接一个网址"/>
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 本机程序 -->
+                            <StackPanel x:Name="StdioPanel">
+                                <TextBlock Text="启动命令（例如 npx、uvx、python、node，或某个 exe 的完整路径）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding Command, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas, Microsoft YaHei UI"/>
+                                <TextBlock Text="参数（一行一个，照着服务的说明填）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding ArgsText, UpdateSourceTrigger=LostFocus}" AcceptsReturn="True" MinHeight="74" MaxHeight="180"
+                                         VerticalScrollBarVisibility="Auto" FontFamily="Consolas, Microsoft YaHei UI"/>
+                                <TextBlock Text="环境变量（选填，一行一个：名称=值。常用来放令牌，会加密保存）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding Env, UpdateSourceTrigger=LostFocus}" AcceptsReturn="True" MinHeight="54" MaxHeight="140"
+                                         VerticalScrollBarVisibility="Auto" FontFamily="Consolas, Microsoft YaHei UI"/>
+                                <TextBlock Text="工作目录（选填，留空则用你的用户文件夹）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding WorkDir, UpdateSourceTrigger=PropertyChanged}"/>
+                            </StackPanel>
+
+                            <!-- 网址 -->
+                            <StackPanel x:Name="HttpPanel" Visibility="Collapsed">
+                                <TextBlock Text="地址（例如 https://example.com/mcp）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding Url, UpdateSourceTrigger=PropertyChanged}"/>
+                                <TextBlock Text="请求头（选填，一行一个：名称: 值。常用来放令牌，会加密保存）" Style="{StaticResource FieldLabel}"/>
+                                <TextBox Text="{Binding Headers, UpdateSourceTrigger=LostFocus}" AcceptsReturn="True" MinHeight="54" MaxHeight="140"
+                                         VerticalScrollBarVisibility="Auto" FontFamily="Consolas, Microsoft YaHei UI"/>
+                                <TextBlock Text="例如　Authorization: Bearer 你的令牌　。需要网页登录授权（OAuth）的服务目前连不了。"
+                                           FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{StaticResource SubBrush}"/>
+                            </StackPanel>
+
+                            <CheckBox Content="启用这个服务" IsChecked="{Binding Enabled}" Margin="0,16,0,0"/>
+                            <CheckBox Content="使用它的工具前不用问我" IsChecked="{Binding AutoApprove}" Margin="0,10,0,0"/>
+                            <TextBlock FontSize="11" Margin="20,3,0,0" TextWrapping="Wrap" Foreground="{StaticResource SubBrush}"
+                                       Text="默认不勾：AI 每次要用这个服务的工具，都会先弹出确认框让你看它要传什么。只有完全信任、且只读不改的服务才建议勾上。"/>
+
+                            <DockPanel LastChildFill="False" Margin="0,20,0,0">
+                                <Button x:Name="ConnectBtn" Style="{StaticResource PrimaryBtn}" Content="连接并读取工具" Click="Connect_Click"/>
+                                <Button x:Name="DisconnectBtn" Content="断开" Margin="8,0,0,0" Click="Disconnect_Click"/>
+                                <Button DockPanel.Dock="Right" Content="删除这个服务" Foreground="{StaticResource DangerBrush}" Click="Delete_Click"/>
+                            </DockPanel>
+
+                            <TextBox x:Name="StatusText" Style="{StaticResource PlainText}" Text="{Binding Status, Mode=OneWay}"
+                                     Margin="0,12,0,0" Foreground="{StaticResource SubBrush}"/>
+
+                            <ItemsControl x:Name="ToolList" ItemsSource="{Binding Tools}" Margin="0,10,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{StaticResource SoftBrush}" CornerRadius="8" Padding="10,7" Margin="0,0,0,5">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Display}" FontWeight="SemiBold" FontFamily="Consolas, Microsoft YaHei UI"/>
+                                                <TextBlock Text="{Binding Description}" TextWrapping="Wrap" FontSize="12" Margin="0,3,0,0"
+                                                           Foreground="{StaticResource SubBrush}" MaxHeight="52" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Grid>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

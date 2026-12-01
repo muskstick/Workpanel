@@ -1,0 +1,88 @@
+<?xml version="1.0"?>
+<!--
+  Workpanel: Markdown. A copy of AvalonEdit's built-in "MarkDown" definition (MarkDown-Mode) that colors the same,
+  rewritten to stay fast on very long lines (AvalonEdit colors on the UI thread). The colors below are the built-in
+  ones; the app repaints every color by its name from the user's color scheme. Indented code blocks are colored
+  with the "C#" rules, as in the built-in one.
+  Regexes in <Begin>/<End>/<Rule> elements are written with IgnorePatternWhitespace: "#" and spaces must be escaped.
+
+  What is different from the built-in one, and why: its rules are "open .* close" with greedy .*, for example
+  \[.*\]\(.*\) for a link. When a line has no match, the regex engine tries every "[" of the line and, from each,
+  every "](" with every rest of the line: a long line of "[a](" or "[" or "<![CDATA[" took seconds to minutes.
+  The rules below find exactly the same matches, in linear time:
+  - Whether such a rule matches from an opening mark only gets less likely further right (fewer closing marks are
+    left after it), so if it does not match from the first opening mark after where the search starts, it matches
+    from none. The look-behind (?<=\G ... mark) right after the opening mark lets the rule start only at that
+    first opening mark; at every later one it stops at the mark before it and fails. It comes after the mark so
+    that characters which are not an opening mark (a "*" followed by a space, a single "*") never run it.
+  - "[" .* "](" .* ")" matches from "[" to the last ")" of the line if the first "](" after the "[" has a ")"
+    after it, so the part up to "](" is an atomic, lazy (?>.*?\]\() and only the rest backtracks (once).
+-->
+<SyntaxDefinition name="MarkDown" extensions=".md" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Heading" foreground="Maroon" exampleText="# Title #" />
+	<Color name="Emphasis" fontStyle="italic" exampleText="*this* is important!" />
+	<Color name="StrongEmphasis" fontWeight="bold" exampleText="**this** is more important!" />
+	<Color name="Code" exampleText="this is `int.GetHashCode()`" />
+	<Color name="BlockQuote" foreground="DarkBlue" exampleText="&gt; This is a\r\n&gt; quote." />
+	<Color name="Link" foreground="Blue" exampleText="[text](http://example.com)" />
+	<Color name="Image" foreground="Green" exampleText="[text][http://example.com/test.png]" />
+	<Color name="LineBreak" background="LightGray" exampleText="end of line      \r\n2nd line   " />
+
+	<RuleSet ignoreCase="true">
+		<Rule color="Heading">
+			^\#.*
+		</Rule>
+		<!-- **...**: only from the first "**" -->
+		<Rule color="StrongEmphasis">
+			\*\*(?&lt;=\G(?:[^*]|\*(?!\*))*\*\*)
+			.*\*\*
+		</Rule>
+		<!-- __...__: only from the first "__" -->
+		<Rule color="StrongEmphasis">
+			__(?&lt;=\G(?:[^_]|_(?!_))*__)
+			.*__
+		</Rule>
+		<!-- *...*: only from the first "*" that is not followed by a space -->
+		<Rule color="Emphasis">
+			\*(?![ ])(?&lt;=\G(?:[^*]|\*(?=[ ]))*\*)
+			.*\*
+		</Rule>
+		<Rule color="Emphasis">
+			_(?&lt;=\G[^_]*_)
+			.*_
+		</Rule>
+		<Rule color="Code">
+			`(?&lt;=\G[^`]*`)
+			.*`
+		</Rule>
+		<Span color="Code" ruleSet="C#/" multiline="true">
+			<Begin>^\t</Begin>
+			<End>^(?!\t)</End>
+		</Span>
+		<Span color="Code" ruleSet="C#/" multiline="true">
+			<Begin>^[ ]{4}</Begin>
+			<End>^(?![ ]{4})</End>
+		</Span>
+		<Span color="BlockQuote" multiline="true">
+			<Begin>^&gt;</Begin>
+			<End>^(?!&gt;)</End>
+		</Span>
+		<!-- ![...][...]: only from the first "![" -->
+		<Rule color="Image">
+			\!\[(?&lt;=\G(?:[^!]|!(?!\[))*\!\[)
+			(?&gt;.*?\]\[).*\]
+		</Rule>
+		<!-- [...](...) and [...][...]: only from the first "[" -->
+		<Rule color="Link">
+			\[(?&lt;=\G[^\[]*\[)
+			(?&gt;.*?\]\().*\)
+		</Rule>
+		<Rule color="Link">
+			\[(?&lt;=\G[^\[]*\[)
+			(?&gt;.*?\]\[).*\]
+		</Rule>
+		<Rule color="LineBreak">
+			[ ]{2}$
+		</Rule>
+	</RuleSet>
+</SyntaxDefinition>

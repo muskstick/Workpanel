@@ -1,0 +1,144 @@
+<?xml version="1.0"?>
+<!--
+  Workpanel: JSON (.json .jsonc .jsonl). A copy of AvalonEdit's built-in "Json" definition (by alek kowalczyk,
+  updated by zuijin 2019-12-20) that colors the same, rewritten to stay fast on very long lines (AvalonEdit colors
+  on the UI thread). The colors below are placeholders: the app repaints every color by its name from the user's
+  color scheme; a <Begin>/<End> element without a color is painted as Punctuation, a span without one as String.
+  Regexes in <Begin>/<End>/<Rule> elements are written with IgnorePatternWhitespace: "#" and spaces must be escaped.
+
+  What is different from the built-in one, and why:
+  - Strings. AvalonEdit re-searches a span's end after every nested span ends, and the end of a one-line span is
+    wrapped as "($|")", which cannot be searched quickly: a long line full of \u escapes took seconds to minutes.
+    A string's end is now only tried where the engine stands (\G "|$), and everything between the quotes is a span:
+    an escape, or a run of other characters (same color as the string). So the end is tried right after each of
+    them, which is exactly where the closing quote or the end of the line is.
+  - The value after ":". Its end is the look-ahead "(?=[,}])"; a pattern that starts with a look-ahead is tried at
+    every position one by one (about 100 times slower than looking for a character), and it was searched again
+    after every string or object in the value: {"a":{"a":{"a": ... or "a": "b": "c": ... on one line took minutes.
+    It is now only tried where the engine stands (\G \s* (?=[,}])), and everything in a value is a span: strings,
+    objects, arrays, numbers, true/false/null, and any other single character. So the end is tried right after each
+    of them, which is exactly where the built-in one would have found the "," or "}". The number is split into four
+    spans by its first character, because each new value searches for every span again: a search for one of at most
+    five characters is fast, one for any digit is not.
+  - That end has no color of its own (an attribute, not an <End> element): it is empty, and AvalonEdit removes an
+    empty colored piece by searching the whole list of the line's pieces, once per value.
+  Not fixed here: tens of thousands of unclosed "[" followed by an empty line still cost AvalonEdit about a second
+  on that empty line (it removes one empty colored piece per open "[" the same way); the built-in one does the same.
+-->
+<SyntaxDefinition name="Json" extensions=".json" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Bool" foreground="Blue" exampleText="true | false" />
+	<Color name="Number" foreground="Red" exampleText="3.14" />
+	<Color name="String" foreground="Green" exampleText="" />
+	<Color name="Null" foreground="Olive" exampleText="" />
+	<Color name="FieldName" foreground="DarkMagenta" />
+	<Color name="Punctuation" foreground="Black" />
+
+	<!-- inside a key "..." or '...': an escape (colored like the built-in one did), or a run of other characters -->
+	<RuleSet name="KeyDQ">
+		<Span begin="\\" end="." />
+		<Span color="FieldName" begin="[^&quot;\\]+" end="\G" />
+	</RuleSet>
+	<RuleSet name="KeySQ">
+		<Span begin="\\" end="." />
+		<Span color="FieldName" begin="[^'\\]+" end="\G" />
+	</RuleSet>
+	<!-- the same inside a string value -->
+	<RuleSet name="StringDQ">
+		<Span begin="\\" end="." />
+		<Span color="String" begin="[^&quot;\\]+" end="\G" />
+	</RuleSet>
+	<RuleSet name="StringSQ">
+		<Span begin="\\" end="." />
+		<Span color="String" begin="[^'\\]+" end="\G" />
+	</RuleSet>
+
+	<RuleSet name="Object">
+		<Span color="FieldName" ruleSet="KeyDQ" multiline="true">
+			<Begin>"</Begin>
+			<End>\G(?:"|$)</End>
+		</Span>
+		<Span color="FieldName" ruleSet="KeySQ" multiline="true">
+			<Begin>'</Begin>
+			<End>\G(?:'|$)</End>
+		</Span>
+		<!-- the value, up to the next "," or "}". The end is an attribute so that it has no color of its own: AvalonEdit
+		     removes an empty colored piece from the line's list by searching the whole list, once per value. -->
+		<Span color="Punctuation" ruleSet="Value" multiline="true" end="\G\s*(?=[,}])">
+			<Begin>:</Begin>
+		</Span>
+		<Rule color="Punctuation">
+			,
+		</Rule>
+	</RuleSet>
+
+	<RuleSet name="Array">
+		<Import ruleSet="Expression" />
+		<Rule color="Punctuation">
+			,
+		</Rule>
+	</RuleSet>
+
+	<RuleSet name="Expression">
+		<Keywords color="Bool">
+			<Word>true</Word>
+			<Word>false</Word>
+		</Keywords>
+		<Keywords color="Null">
+			<Word>null</Word>
+		</Keywords>
+		<Import ruleSet="Values" />
+		<Rule color="Number">
+			-? \b
+			(?:
+				0[xX][0-9a-fA-F]+
+				|
+				(?:
+
+					[0-9]+ (?: \. [0-9]+ )?
+					|
+					\. [0-9]+
+				)
+				(?: [eE] [+-]? [0-9]+ )?
+			)
+		</Rule>
+	</RuleSet>
+
+	<!-- strings, objects and arrays -->
+	<RuleSet name="Values">
+		<Span color="String" ruleSet="StringDQ" multiline="true">
+			<Begin>"</Begin>
+			<End>\G(?:"|$)</End>
+		</Span>
+		<Span color="String" ruleSet="StringSQ" multiline="true">
+			<Begin>'</Begin>
+			<End>\G(?:'|$)</End>
+		</Span>
+		<Span color="Punctuation" ruleSet="Object" multiline="true">
+			<Begin>\{</Begin>
+			<End>\}</End>
+		</Span>
+		<Span color="Punctuation" ruleSet="Array" multiline="true">
+			<Begin>\[</Begin>
+			<End>\]</End>
+		</Span>
+	</RuleSet>
+
+	<!-- inside a value after ":": what Expression colors, but every piece is a span (see the top).
+	     The number of Expression is split by its first character ("-", ".", 0-4, 5-9) into four spans: a search
+	     for one of at most five characters is quick, one for any digit is not (and each new value searches again). -->
+	<RuleSet name="Value">
+		<Import ruleSet="Values" />
+		<Span color="Number" begin="-\b(?:0[xX][0-9a-fA-F]+|(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)" end="\G" />
+		<Span color="Number" begin="\b\.[0-9]+(?:[eE][+-]?[0-9]+)?" end="\G" />
+		<Span color="Number" begin="\b(?:0[xX][0-9a-fA-F]+|[0-4][0-9]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)" end="\G" />
+		<Span color="Number" begin="\b[5-9][0-9]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?" end="\G" />
+		<Span color="Bool" begin="\b(?>true|false)\b" end="\G" />
+		<Span color="Null" begin="\b(?>null)\b" end="\G" />
+		<!-- any other character (last, so the spans above win when they start at the same place) -->
+		<Span color="Punctuation" begin="[^\s,}]" end="\G" />
+	</RuleSet>
+
+	<RuleSet>
+		<Import ruleSet="Expression" />
+	</RuleSet>
+</SyntaxDefinition>

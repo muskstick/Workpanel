@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- INI-like configuration: .ini .conf .cfg .properties .env, systemd units, .gitconfig, .editorconfig, php.ini, my.cnf.
+     Colors are placeholders: the app repaints every color by name from the color scheme of the user.
+     Context-dependent tokens are "token spans" (end="" closes them at once): span begin regexes see the whole line,
+     a plain <Rule> only sees the text after the previous token. -->
+<SyntaxDefinition name="Ini" extensions=".ini;.conf;.cfg;.properties;.env;.service;.socket;.timer;.target;.mount;.path;.editorconfig;.gitconfig" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+  <Color name="Comment" foreground="#008000" exampleText="; comment"/>
+  <Color name="Tag" foreground="#800000" fontWeight="bold" exampleText="[section]"/>
+  <Color name="Attribute" foreground="#E50000" exampleText="key = value"/>
+  <Color name="String" foreground="#A31515" exampleText="name = &quot;text&quot;"/>
+  <Color name="Constant" foreground="#0000FF" exampleText="enabled = true"/>
+  <Color name="Number" foreground="#098658" exampleText="port = 8080"/>
+  <Color name="Keyword" foreground="#0000FF" exampleText="export KEY=value"/>
+  <Color name="Variable" foreground="#001080" exampleText="${HOME} %i"/>
+  <Color name="Punctuation" foreground="#6E6E6E" exampleText="="/>
+  <Color name="Preprocessor" foreground="#AF00DB" exampleText="!includedir /etc/mysql/conf.d/"/>
+
+  <RuleSet name="DoubleQuoted">
+    <Rule color="Variable">\$\{[^}]{1,200}\}|\$[A-Za-z_][A-Za-z0-9_]*|%\([^)\s]{1,100}\)[sdifr]|%[A-Za-z_][A-Za-z0-9_]*%|%[A-Za-z%]</Rule>
+  </RuleSet>
+
+  <RuleSet name="SingleQuoted"/>
+
+  <RuleSet>
+    <!-- comment lines: ; or # at the start (after optional whitespace) -->
+    <Span color="Comment"><Begin>^\s*[;\#]</Begin></Span>
+    <!-- my.cnf: !include / !includedir -->
+    <Span color="Preprocessor" end=""><Begin>!(?&lt;=^\s*!)include(?:dir)?(?=\s|$)</Begin></Span>
+    <!-- [section] / [section "sub"] / [*.{js,py}] -->
+    <Span color="Tag" end=""><Begin>\[(?&lt;=^\s*\[)[^\]]*\]</Begin></Span>
+    <!-- shell-style .env: export KEY=value -->
+    <Span color="Keyword" end=""><Begin>export(?&lt;=^\s*export)(?=\s+[A-Za-z_])</Begin></Span>
+    <!-- key before = or : ; a bare key alone on its line (my.cnf flags such as skip-name-resolve) -->
+    <!-- (?>…) never backtracks: a long run of spaces after a key with no = stays fast -->
+    <Span color="Attribute" end=""><Begin>[^\s=:;\#\[\]"'!](?&lt;=^\s*(?:export\s+)?.)(?>[^=:\s]*(?:\s+[^=:\s]+)*)(?=\s*[=:])</Begin></Span>
+    <Span color="Attribute" end=""><Begin>[A-Za-z_](?&lt;=^\s*.)[\w.\-]*(?=\s*$)</Begin></Span>
+    <!-- the separator after the key -->
+    <Span color="Punctuation" end=""><Begin>[=:](?&lt;=^\s*(?:export\s+)?[^\s=:;\#\[\]"'!][^=:]*[=:])</Begin></Span>
+    <!-- comment after a value: " ; text" or " # text" (a # directly followed by text, like #ff0000, is kept) -->
+    <Span color="Comment"><Begin>(?&lt;=\s)[;\#](?=\s|$)</Begin></Span>
+    <!-- quoted values (only when the quote is closed on the same line, so Bob's stays plain) -->
+    <Span color="String" ruleSet="DoubleQuoted"><Begin>"(?&lt;=(?:^|[\s=:(,\[{])")(?=(?:[^"\\]|\\.)*")</Begin><End>"(?&lt;=[^\\](?:\\\\)*")</End></Span>
+    <Span color="String" ruleSet="SingleQuoted"><Begin>'(?&lt;=(?:^|[\s=:(,\[{])')(?=[^']*')</Begin><End>'</End></Span>
+    <!-- whole values true / false / yes / no / on / off -->
+    <Span color="Constant" end=""><Begin>(?i:true|false|yes|no|on|off)(?&lt;=^[^=:]*[=:]\s*(?i:true|false|yes|no|on|off))(?=\s*$|\s+[;\#])</Begin></Span>
+
+    <Rule color="Variable">\$\{[^}]{1,200}\}|\$[A-Za-z_][A-Za-z0-9_]*|%\([^)\s]{1,100}\)[sdifr]|%[A-Za-z_][A-Za-z0-9_]*%|%[A-Za-z%]</Rule>
+    <Rule color="Number">(?&lt;![\w.\-+$%@/:])[\-+]?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]+)?(?:[eE][\-+]?[0-9]+)?)(?:[A-Za-z]{1,3}|%)?(?![\w.\-:])</Rule>
+  </RuleSet>
+</SyntaxDefinition>

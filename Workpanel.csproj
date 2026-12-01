@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>Workpanel</AssemblyName>
+    <RootNamespace>Workpanel</RootNamespace>
+    <!-- 版本号：发布新版本时由 tools\release.ps1 改。面板「设置 → 程序」里显示，检查更新时拿它和更新仓库里的比 -->
+    <Version>1.1.0</Version>
+    <!-- 更新仓库（“账号/仓库名”）：面板从它最新的发布里下载新版本 -->
+    <UpdateRepo>muskstick/Workpanel-updates</UpdateRepo>
+    <!-- 入口在 Connect\ToolRelay.cs 的 Program.Main：平时打开工作台；带“tool-relay”参数启动时只当传话筒、不开窗口 -->
+    <StartupObject>Workpanel.Program</StartupObject>
+    <!-- 程序图标（窗口和任务栏也用它）：tools\make-icon.ps1 画出来的 -->
+    <ApplicationIcon>Assets\Workpanel.ico</ApplicationIcon>
+    <!-- 只编译源代码本身：发布出去的程序和它的数据（dist，里面有从服务器备份下来的各种文件）、用户的项目文件夹、
+         各个主体的专属文件夹（agent-workspaces，AI 自己往里放东西）、编译输出都不算 -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;dist/**;project/**;agent-workspaces/**;back/**;tools/**;launcher/**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+    <AssemblyMetadata Include="UpdateRepo" Value="$(UpdateRepo)" />
+  </ItemGroup>
+
+  <!-- 代码上色规则（「服务器」查看区用）：每种语言一份 .xshd，名字就是规则的名字 -->
+  <ItemGroup>
+    <EmbeddedResource Include="Highlighting\*.xshd" LogicalName="hl/%(Filename).xshd" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Acornima" Version="1.9.2" />
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+
+  <!-- 「打开工作台.exe」（launcher\Launcher.cs）：没装 .NET 8 的电脑上用中文提示，关掉后打开下载页面；装了就直接打开工作台。
+       它要在没有 .NET 8 的电脑上也能运行，所以用 Windows 自带的 .NET Framework 编译器编译，发布时放到程序旁边和源代码文件夹最外层。 -->
+  <Target Name="PublishLauncher" AfterTargets="Publish">
+    <!-- 写在目标里面：到这时 IntermediateOutputPath（obj\…）才有值；写在外面的话它是空的，会编译到项目最外层 -->
+    <PropertyGroup>
+      <LauncherCsc>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319\csc.exe</LauncherCsc>
+      <!-- IntermediateOutputPath 平时是相对路径，“编译并换上”（指定了 artifacts-path）时是绝对路径：用 Combine 两种都对 -->
+      <LauncherTemp>$([System.IO.Path]::GetFullPath($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'launcher.exe'))))</LauncherTemp>
+    </PropertyGroup>
+    <Warning Condition="!Exists('$(LauncherCsc)')" Text="找不到 Windows 自带的 C# 编译器（$(LauncherCsc)），这次没有生成“打开工作台.exe”。" />
+    <Exec Condition="Exists('$(LauncherCsc)')"
+          Command="&quot;$(LauncherCsc)&quot; /nologo /target:winexe /optimize+ /codepage:65001 &quot;/out:$(LauncherTemp)&quot; /reference:System.Windows.Forms.dll &quot;/win32icon:$(MSBuildProjectDirectory)\Assets\Workpanel.ico&quot; &quot;$(MSBuildProjectDirectory)\launcher\Launcher.cs&quot;" />
+    <Copy Condition="Exists('$(LauncherCsc)')" SourceFiles="$(LauncherTemp)" DestinationFiles="$(PublishDir)打开工作台.exe" />
+    <!-- 源代码文件夹最外层也放一份：双击它会去旁边的 dist 里打开程序。它正开着（被占用）也不让发布失败 -->
+    <Copy Condition="Exists('$(LauncherCsc)')" SourceFiles="$(LauncherTemp)" DestinationFiles="$(MSBuildProjectDirectory)\打开工作台.exe"
+          ContinueOnError="WarnAndContinue" />
+  </Target>
+
+</Project>

@@ -1,0 +1,338 @@
+<?xml version="1.0"?>
+<!--
+  Workpanel: Python (.py .pyw .pyi). Replaces AvalonEdit's built-in "Python".
+  The colors below are placeholders: the app repaints every color by its name from the user's color scheme.
+  Rules only see the text between spans, so a lookbehind in a <Rule> cannot look into a string or comment before it,
+  and "^" in a <Rule> means "start of that text" (the line start for the first word on a line).
+-->
+<SyntaxDefinition name="Python" extensions=".py;.pyw;.pyi" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="# comment" />
+	<Color name="String" foreground="#A31515" exampleText="'text'" />
+	<Color name="Keyword" foreground="#AF00DB" exampleText="def" />
+	<Color name="Number" foreground="#098658" exampleText="0x1F" />
+	<Color name="Constant" foreground="#0000FF" exampleText="None" />
+	<Color name="Type" foreground="#267F99" exampleText="ValueError" />
+	<Color name="Function" foreground="#795E26" exampleText="print()" />
+	<Color name="Variable" foreground="#001080" exampleText="self" />
+	<Color name="Punctuation" foreground="#4B5563" exampleText="-&gt;" />
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="@app.route" />
+	<!-- code inside {...} of an f-string: plain text color, not the string color around it -->
+	<Color name="Text" foreground="#1E2330" exampleText="f'{name}'" />
+
+	<!-- Speed on very long lines (up to 20,000 characters), and why some spans below look unusual:
+	     AvalonEdit tries every span begin of the active rule set from the current position to the end of the line,
+	     and re-searches the end of a span after every nested span inside it (each escape, each {field}). The end of
+	     a one-line span is wrapped as "($|end)", which is searched character by character, so a long line with
+	     many escapes or fields was quadratic (minutes for one line). Here every one-line string and every f-string
+	     field is multiline="true" with an end that only looks at the current position, \G(?:"|$), and the text in
+	     between is covered by nested spans, so the end is only tried where a nested span stopped:
+	     - in a string, plain text is a "run" span (begin = the whole run, end="") and each run stops exactly at
+	       the closing quote or where an escape, a { field, {{ or }} starts;
+	     - in an f-string field the code is a span that starts at any character except the closing one (a nested
+	       span starting at the same character wins, because it is listed first) and stops before the next
+	       character that closes the field or starts a nested span, so the rules see the same pieces of text.
+	     Colors: a span or a <Begin>/<End> element without a color attribute still gets an unnamed color, which the
+	     app paints (String for a span, Punctuation for <Begin>/<End>). The new spans are written so that every
+	     character keeps the color it had: runs have an unnamed span color (painted like the string), the code in
+	     a field is "Text", the code inside ( ) [ ] { } in a field is "String" (it was painted String before too,
+	     through the unnamed color of those bracket spans), and the bracket spans themselves are "Punctuation":
+	     only the brackets can show that color, and it lets the many ends at the end of a line of an unclosed,
+	     deeply nested field reuse one section instead of creating and deleting empty ones (each deletion
+	     searches the whole list of sections of the line). -->
+
+	<!-- \\ followed by any character (also in raw strings: r"\"" does not end at the second quote) -->
+	<RuleSet name="Escapes">
+		<Span begin="\\" end="." />
+	</RuleSet>
+	<!-- one-line "..." / '...' (also b u r rb br): plain text runs, then escapes -->
+	<RuleSet name="EscapesDQ">
+		<Span begin="[^&quot;\\]+" end="" />
+		<Import ruleSet="Escapes" />
+	</RuleSet>
+	<RuleSet name="EscapesSQ">
+		<Span begin="[^'\\]+" end="" />
+		<Import ruleSet="Escapes" />
+	</RuleSet>
+
+	<!-- inside f"..." -->
+	<RuleSet name="FString">
+		<Span begin="\\N\{" multiline="true" end="\G[^}]*(?:\}|$)" />
+		<Span begin="\\" end="." />
+		<!-- {{ and }} are literal braces -->
+		<Span begin="\{\{" end="" />
+		<Span begin="\}\}" end="" />
+		<Span color="Text" ruleSet="FExpr" multiline="true">
+			<Begin color="Punctuation">\{</Begin>
+			<End color="Punctuation">\G(?:\}|$)</End>
+		</Span>
+	</RuleSet>
+	<!-- one-line f"..." / f'...': plain text runs stop at the quote, \ { and }} -->
+	<RuleSet name="FStringDQ">
+		<Span begin="(?:[^&quot;\\{}]|\}(?!\}))+" end="" />
+		<Import ruleSet="FString" />
+	</RuleSet>
+	<RuleSet name="FStringSQ">
+		<Span begin="(?:[^'\\{}]|\}(?!\}))+" end="" />
+		<Import ruleSet="FString" />
+	</RuleSet>
+
+	<!-- inside rf"..." / fr"...": a backslash only protects a following quote or backslash -->
+	<RuleSet name="RawFString">
+		<Span begin="\\(?=[\\&quot;'])" end="." />
+		<Span begin="\{\{" end="" />
+		<Span begin="\}\}" end="" />
+		<Span color="Text" ruleSet="FExpr" multiline="true">
+			<Begin color="Punctuation">\{</Begin>
+			<End color="Punctuation">\G(?:\}|$)</End>
+		</Span>
+	</RuleSet>
+	<RuleSet name="RawFStringDQ">
+		<Span begin="(?:[^&quot;\\{}]|\}(?!\})|\\(?![\\&quot;']))+" end="" />
+		<Import ruleSet="RawFString" />
+	</RuleSet>
+	<RuleSet name="RawFStringSQ">
+		<Span begin="(?:[^'\\{}]|\}(?!\})|\\(?![\\&quot;']))+" end="" />
+		<Import ruleSet="RawFString" />
+	</RuleSet>
+
+	<!-- the expression in {expr!r:spec}: code; a top-level ":" starts the format spec -->
+	<RuleSet name="FExpr">
+		<Span color="String" ruleSet="FSpec" multiline="true" begin=":" end="\G(?&gt;[^{}]*)(?:(?=\})|$)" />
+		<Import ruleSet="FNestedSpans" />
+		<!-- the code up to the next } : ( [ { " ' (see the note at the top) -->
+		<Span color="Text" ruleSet="FExprCode" multiline="true" begin="\G(?=[^}])" end="(?=[}:(\[{&quot;'])|$" />
+	</RuleSet>
+	<RuleSet name="FExprCode">
+		<!-- !r !s !a conversion (also after the = of f"{x=!r}") -->
+		<Rule color="Punctuation">[= \t]*![rsa](?!\w)</Rule>
+		<Import ruleSet="CodeRules" />
+	</RuleSet>
+
+	<!-- Spans inside an f-string expression: ( ) [ ] { } (inside them ":" is ordinary: slices, dicts, lambdas) and
+	     plain '...' and "..." strings (a string prefix there is not colored, a nested f-string is shown as a plain
+	     string). Every { of an f-string starts these again and each span listed here is then searched for up to the
+	     end of the line, so few and simple spans keep long lines fast. -->
+	<RuleSet name="FNestedSpans">
+		<Span color="Punctuation" ruleSet="FParen" multiline="true">
+			<Begin color="Punctuation">\(</Begin>
+			<End color="Punctuation">\G(?:\)|$)</End>
+		</Span>
+		<Span color="Punctuation" ruleSet="FBrack" multiline="true">
+			<Begin color="Punctuation">\[</Begin>
+			<End color="Punctuation">\G(?:\]|$)</End>
+		</Span>
+		<Span color="Punctuation" ruleSet="FBrace" multiline="true">
+			<Begin color="Punctuation">\{</Begin>
+			<End color="Punctuation">\G(?:\}|$)</End>
+		</Span>
+		<Span color="String" ruleSet="Escapes" multiline="true" begin="&quot;" end="\G(?&gt;[^&quot;\\]*)(?:&quot;|$)" />
+		<Span color="String" ruleSet="Escapes" multiline="true" begin="'" end="\G(?&gt;[^'\\]*)(?:'|$)" />
+	</RuleSet>
+	<!-- the code inside ( ) [ ] { }: up to the closing bracket or the next ( [ { " ' -->
+	<RuleSet name="FParen">
+		<Import ruleSet="FNestedSpans" />
+		<Span color="String" ruleSet="CodeRules" multiline="true" begin="\G(?=[^)])" end="(?=[)(\[{&quot;'])|$" />
+	</RuleSet>
+	<RuleSet name="FBrack">
+		<Import ruleSet="FNestedSpans" />
+		<Span color="String" ruleSet="CodeRules" multiline="true" begin="\G(?=[^\]])" end="(?=[\](\[{&quot;'])|$" />
+	</RuleSet>
+	<RuleSet name="FBrace">
+		<Import ruleSet="FNestedSpans" />
+		<Span color="String" ruleSet="CodeRules" multiline="true" begin="\G(?=[^}])" end="(?=[}(\[{&quot;'])|$" />
+	</RuleSet>
+
+	<!-- the format spec after ":" may contain nested {fields}: f"{value:>{width}}" -->
+	<RuleSet name="FSpec">
+		<Span color="Text" ruleSet="FExpr" multiline="true">
+			<Begin color="Punctuation">\{</Begin>
+			<End color="Punctuation">\G(?:\}|$)</End>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="Code">
+		<Span color="Comment" begin="\#" />
+
+		<!-- Strings. Prefixes: r u b f rb br fr rf, any case. Triple-quoted ones span lines. -->
+		<Span color="String" multiline="true" ruleSet="FString">
+			<Begin>(?&lt;!\w)[fF]"""</Begin>
+			<End>"""</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="FString">
+			<Begin>(?&lt;!\w)[fF]'''</Begin>
+			<End>'''</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="RawFString">
+			<Begin>(?&lt;!\w)(?:[rR][fF]|[fF][rR])"""</Begin>
+			<End>"""</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="RawFString">
+			<Begin>(?&lt;!\w)(?:[rR][fF]|[fF][rR])'''</Begin>
+			<End>'''</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="Escapes">
+			<Begin>(?:(?&lt;!\w)(?:[uU]|[rR][bB]?|[bB][rR]?))?"""</Begin>
+			<End>"""</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="Escapes">
+			<Begin>(?:(?&lt;!\w)(?:[uU]|[rR][bB]?|[bB][rR]?))?'''</Begin>
+			<End>'''</End>
+		</Span>
+		<!-- one-line strings: the end is only tried where a run or an escape stopped (see the note at the top) -->
+		<Span color="String" multiline="true" ruleSet="FStringDQ">
+			<Begin>(?&lt;!\w)[fF]"</Begin>
+			<End>\G(?:"|$)</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="FStringSQ">
+			<Begin>(?&lt;!\w)[fF]'</Begin>
+			<End>\G(?:'|$)</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="RawFStringDQ">
+			<Begin>(?&lt;!\w)(?:[rR][fF]|[fF][rR])"</Begin>
+			<End>\G(?:"|$)</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="RawFStringSQ">
+			<Begin>(?&lt;!\w)(?:[rR][fF]|[fF][rR])'</Begin>
+			<End>\G(?:'|$)</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="EscapesDQ">
+			<Begin>(?:(?&lt;!\w)(?:[uU]|[rR][bB]?|[bB][rR]?))?"</Begin>
+			<End>\G(?:"|$)</End>
+		</Span>
+		<Span color="String" multiline="true" ruleSet="EscapesSQ">
+			<Begin>(?:(?&lt;!\w)(?:[uU]|[rR][bB]?|[bB][rR]?))?'</Begin>
+			<End>\G(?:'|$)</End>
+		</Span>
+
+		<Import ruleSet="CodeRules" />
+	</RuleSet>
+
+	<!-- the word rules (no spans), shared by Code and the code inside f-string fields -->
+	<RuleSet name="CodeRules">
+		<!-- @decorator / @a.b(...) at the start of a line -->
+		<Rule color="Preprocessor">
+			(?&lt;=^[ \t]*)@[\p{L}_](?&gt;\w*)(?:\.[\p{L}_](?&gt;\w*))*
+		</Rule>
+
+		<!-- 0x1F 0o17 0b1010 1_000 3.14 .5 1e-10 2j -->
+		<Rule color="Number">
+			(?&lt;![\w.])
+			(?: 0[xX](?:_?[0-9a-fA-F])+
+			  | 0[oO](?:_?[0-7])+
+			  | 0[bB](?:_?[01])+
+			  | (?:[0-9](?:_?[0-9])*(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?[jJlL]?
+			)
+		</Rule>
+
+		<!-- soft keywords, only when they start a statement: match x: / case [a, b]: / type Alias = ... -->
+		<Rule color="Keyword">
+			(?&lt;=^[ \t]*)
+			(?: (?:match|case)(?=[ \t]+(?:[\w(\[{\-~*]|$)|[(\[{].*:[ \t]*$)
+			  | type(?=[ \t]+[\p{L}_]\w*[ \t]*[=\[])
+			)
+		</Rule>
+
+		<Keywords color="Keyword">
+			<Word>and</Word>
+			<Word>as</Word>
+			<Word>assert</Word>
+			<Word>async</Word>
+			<Word>await</Word>
+			<Word>break</Word>
+			<Word>class</Word>
+			<Word>continue</Word>
+			<Word>def</Word>
+			<Word>del</Word>
+			<Word>elif</Word>
+			<Word>else</Word>
+			<Word>except</Word>
+			<Word>finally</Word>
+			<Word>for</Word>
+			<Word>from</Word>
+			<Word>global</Word>
+			<Word>if</Word>
+			<Word>import</Word>
+			<Word>in</Word>
+			<Word>is</Word>
+			<Word>lambda</Word>
+			<Word>nonlocal</Word>
+			<Word>not</Word>
+			<Word>or</Word>
+			<Word>pass</Word>
+			<Word>raise</Word>
+			<Word>return</Word>
+			<Word>try</Word>
+			<Word>while</Word>
+			<Word>with</Word>
+			<Word>yield</Word>
+		</Keywords>
+
+		<Keywords color="Constant">
+			<Word>True</Word>
+			<Word>False</Word>
+			<Word>None</Word>
+			<Word>NotImplemented</Word>
+			<Word>Ellipsis</Word>
+		</Keywords>
+		<!-- __debug__ and the ... literal -->
+		<Rule color="Constant">
+			(?&lt;!\w)__debug__(?!\w) | \.\.\.
+		</Rule>
+
+		<Keywords color="Variable">
+			<Word>self</Word>
+			<Word>cls</Word>
+		</Keywords>
+
+		<!-- def name / class Name -->
+		<Rule color="Function">
+			(?&lt;=(?&lt;!\w)def[ \t]+)[\p{L}_](?&gt;\w*)
+		</Rule>
+		<Rule color="Type">
+			(?&lt;=(?&lt;!\w)class[ \t]+)[\p{L}_](?&gt;\w*)
+			| (?&lt;=^[ \t]*type[ \t]+)[\p{L}_](?&gt;\w*)(?=[ \t]*[=\[])
+		</Rule>
+
+		<!-- built-in exception and warning classes -->
+		<Rule color="Type">
+			(?&lt;!\w)
+			(?:BaseException|Exception|BaseExceptionGroup|ExceptionGroup|ArithmeticError|AssertionError|AttributeError|BufferError
+			  |EOFError|FloatingPointError|GeneratorExit|ImportError|ModuleNotFoundError|IndexError|KeyError|KeyboardInterrupt
+			  |LookupError|MemoryError|NameError|NotImplementedError|OSError|IOError|EnvironmentError|OverflowError|RecursionError
+			  |ReferenceError|RuntimeError|StopIteration|StopAsyncIteration|SyntaxError|IndentationError|TabError|SystemError
+			  |SystemExit|TypeError|UnboundLocalError|UnicodeError|UnicodeDecodeError|UnicodeEncodeError|UnicodeTranslateError
+			  |ValueError|ZeroDivisionError|BlockingIOError|ChildProcessError|ConnectionError|BrokenPipeError
+			  |ConnectionAbortedError|ConnectionRefusedError|ConnectionResetError|FileExistsError|FileNotFoundError
+			  |InterruptedError|IsADirectoryError|NotADirectoryError|PermissionError|ProcessLookupError|TimeoutError
+			  |Warning|UserWarning|DeprecationWarning|PendingDeprecationWarning|SyntaxWarning|RuntimeWarning|FutureWarning
+			  |ImportWarning|UnicodeWarning|BytesWarning|ResourceWarning|EncodingWarning)
+			(?!\w)
+		</Rule>
+
+		<!-- built-in functions; not as an attribute (obj.filter, self.id) and not as a keyword argument / assignment (id=1) -->
+		<Rule color="Function">
+			(?&lt;![\w.])
+			(?:print|len|range|open|str|int|float|list|dict|set|tuple|bool|bytes|bytearray|type|isinstance|issubclass
+			  |enumerate|zip|map|filter|sorted|reversed|sum|min|max|abs|any|all|iter|next|aiter|anext|super|object|property
+			  |staticmethod|classmethod|getattr|setattr|hasattr|delattr|vars|dir|id|hash|input|format|repr|ascii|ord|chr
+			  |round|divmod|pow|exec|eval|compile|globals|locals|callable|breakpoint|memoryview|frozenset|complex|slice
+			  |bin|hex|oct|__import__|help)
+			(?!\w)(?![ \t]*=(?!=))
+		</Rule>
+
+		<!-- name( at a call site -->
+		<Rule color="Function">
+			(?&lt;!\w)[\p{L}_](?&gt;\w*)(?=[ \t]*\()
+		</Rule>
+
+		<Rule color="Punctuation">
+			(?:[-+*/%=&lt;&gt;!&amp;|^~@:;,(){}\[\]]|\.(?![0-9.]))+
+		</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<!-- #!/usr/bin/env python3 on the first line -->
+		<Span color="Preprocessor" begin="^\#!" />
+		<Import ruleSet="Code" />
+	</RuleSet>
+</SyntaxDefinition>

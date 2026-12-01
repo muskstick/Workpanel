@@ -1,0 +1,209 @@
+<UserControl x:Class="Workpanel.Views.OrgView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:Workpanel">
+    <Grid Margin="14,0,14,12">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition/>
+            <ColumnDefinition Width="310"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 左：层级画布 -->
+        <DockPanel>
+            <!-- 现在看的是哪个团队：可以切到别的项目的团队（每个项目在左边栏也有自己的栏目），也可以直接新建项目 -->
+            <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8">
+                <TextBlock Text="当前团队" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                <ComboBox x:Name="TeamBox" MinWidth="220" MaxWidth="360" SelectionChanged="Team_Changed"
+                          PreviewKeyDown="Team_Keys" IsTextSearchEnabled="False"
+                          AutomationProperties.Name="切换团队"
+                          ToolTip="切换到别的团队：最上层的团队，或者某个项目的团队"/>
+                <Button x:Name="AddProjectBtn" Content="＋ 新建项目…" Margin="8,0,0,0" Click="AddProject_Click"/>
+            </DockPanel>
+            <DockPanel DockPanel.Dock="Top" LastChildFill="False" Margin="0,0,0,8">
+                <Button x:Name="NewBtn" Style="{StaticResource PrimaryBtn}" Content="＋ 新建主体" Click="New_Click"/>
+                <Button x:Name="ArrangeBtn" Content="自动排列" Margin="8,0,0,0" Click="Arrange_Click"/>
+                <Button x:Name="ScopeBtn" Content="团队设置" Margin="8,0,0,0" Click="Scope_Click"
+                        ToolTip="在右边显示这张团队图的设置：项目、总监、验收规则"/>
+                <CheckBox x:Name="DeepBox" Content="上级可以看所有层级的下级（不勾则只看直接下级）"
+                          VerticalAlignment="Center" Margin="16,0,0,0" Click="Deep_Click"/>
+            </DockPanel>
+            <!-- 项目的团队图：上面一条灰色的说明，写明这个项目向谁汇报 -->
+            <Border x:Name="ScopeBanner" DockPanel.Dock="Top" Background="#EEF0F4" BorderBrush="{StaticResource LineBrush}"
+                    BorderThickness="1" CornerRadius="6" Padding="10,6" Margin="0,0,0,8" Visibility="Collapsed">
+                <TextBlock x:Name="ScopeBannerText" TextWrapping="Wrap" FontSize="12" Foreground="#5B6476"
+                           AutomationProperties.AutomationId="ScopeBanner"/>
+            </Border>
+            <DockPanel DockPanel.Dock="Bottom" Margin="2,7,0,0">
+                <Button x:Name="UndoBtn" DockPanel.Dock="Right" Style="{StaticResource FlatBtn}" Content="撤销" Visibility="Collapsed"
+                        Foreground="{StaticResource AccentBrush}" Margin="8,0,0,0" VerticalAlignment="Top" Click="Undo_Click"/>
+                <TextBlock x:Name="Tip" FontSize="11" TextWrapping="Wrap" VerticalAlignment="Center"
+                           Foreground="{StaticResource SubBrush}"
+                           Text="按住方框拖动可以移动位置；按住鼠标滚轮拖动可以移动整个画面。连上下级：按住方框下面的蓝色圆点，拖到另一个方框上松开，再选谁当上级；也可以在右边的「上级」里直接选。双击连线可以断开。"/>
+            </DockPanel>
+            <Border Background="{StaticResource SoftBrush}" BorderBrush="{StaticResource LineBrush}"
+                    BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                <Grid>
+                    <ScrollViewer x:Name="OrgScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                  PreviewMouseDown="Pan_Down" PreviewMouseMove="Pan_Move" PreviewMouseUp="Pan_Up"
+                                  LostMouseCapture="Pan_LostCapture">
+                        <Canvas x:Name="Surface" Width="2400" Height="1600" Background="Transparent"
+                                MouseLeftButtonDown="Surface_Down" MouseMove="Surface_Move" MouseLeftButtonUp="Surface_Up"/>
+                    </ScrollViewer>
+                    <!-- 这个方框显示的项目已经删掉了 -->
+                    <TextBlock x:Name="GoneText" Visibility="Collapsed" TextWrapping="Wrap" TextAlignment="Center" Margin="30"
+                               VerticalAlignment="Center" Foreground="{StaticResource SubBrush}"
+                               Text="这个方框原来显示的项目已经删掉了。"/>
+                </Grid>
+            </Border>
+        </DockPanel>
+
+        <!-- 右：选中主体的资料与权限；没选中时是这张团队图的设置 -->
+        <Border Grid.Column="1" Margin="12,0,0,0" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8">
+            <Grid>
+                <ScrollViewer x:Name="ScopePanel" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="14,10,14,16">
+                        <TextBlock x:Name="NoSelection" Text="点击左边的一个方框，在这里设置它的职责、上级和权限。"
+                                   TextWrapping="Wrap" Foreground="{StaticResource SubBrush}" Margin="0,2,0,4"/>
+                        <TextBlock x:Name="ScopeTitle" FontWeight="SemiBold" FontSize="14" Margin="0,10,0,0" TextWrapping="Wrap"/>
+
+                        <!-- 最上层：总监和项目列表 -->
+                        <StackPanel x:Name="TopPanel">
+                            <TextBlock Text="总监（管所有最上层的项目）" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="DirectorBox" DisplayMemberPath="Name" SelectionChanged="Director_Changed"/>
+                            <TextBlock x:Name="DirectorNote" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                                       Foreground="{StaticResource SubBrush}"/>
+                            <Button x:Name="NewProjectBtn" Content="＋ 新建项目…" HorizontalAlignment="Left" Margin="0,12,0,0"
+                                    Click="NewProject_Click"/>
+                            <TextBlock x:Name="ProjectList" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0"
+                                       Foreground="{StaticResource SubBrush}"/>
+                        </StackPanel>
+
+                        <!-- 项目：文件夹、放在哪里、总管 -->
+                        <StackPanel x:Name="ProjectPanel" Visibility="Collapsed">
+                            <TextBlock Text="项目文件夹（新建成员时工作目录默认填它）" Style="{StaticResource FieldLabel}"/>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="选择…" Margin="6,0,0,0" Click="ProjFolderPick_Click"/>
+                                <TextBox x:Name="ProjFolderBox" LostFocus="ProjFolder_LostFocus"
+                                         AutomationProperties.AutomationId="ProjFolderBox"/>
+                            </DockPanel>
+                            <TextBlock Text="放在哪里" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="ParentProjectBox" DisplayMemberPath="Name" SelectionChanged="ParentProject_Changed"/>
+                            <TextBlock Text="总管" Style="{StaticResource FieldLabel}"/>
+                            <ComboBox x:Name="LeadBox" DisplayMemberPath="Name" SelectionChanged="Lead_Changed"/>
+                            <TextBlock x:Name="ProjectSummary" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0"
+                                       Foreground="{StaticResource SubBrush}"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                <Button x:Name="NewSubProjectBtn" Content="＋ 新建小项目…" Click="NewSubProject_Click"/>
+                                <Button x:Name="DeleteProjectBtn" Content="删除项目…" Margin="8,0,0,0"
+                                        Foreground="{StaticResource DangerBrush}" Click="DeleteProject_Click"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <TextBlock x:Name="ProblemText" TextWrapping="Wrap" FontSize="12" Margin="0,12,0,0"
+                                   Foreground="{StaticResource DangerBrush}" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="ProblemText"/>
+
+                        <!-- 验收规则：所有团队共用 -->
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,0"/>
+                        <TextBlock Text="上级验收" FontWeight="SemiBold" Margin="0,12,0,0"/>
+                        <CheckBox x:Name="ReviewBox" Margin="0,8,0,0" Checked="Review_Changed" Unchecked="Review_Changed">
+                            <TextBlock TextWrapping="Wrap" Text="下级做完要向上级汇报，上级检查后验收通过或打回重做"/>
+                        </CheckBox>
+                        <TextBlock Text="同一件事最多打回几次（到了就停下来问我）" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="SendBackBox" SelectionChanged="SendBack_Changed"/>
+                        <TextBlock x:Name="ReviewNote" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                                   Foreground="{StaticResource SubBrush}"/>
+                    </StackPanel>
+                </ScrollViewer>
+                <ScrollViewer x:Name="Detail" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                    <StackPanel Margin="14,10,14,16">
+                        <TextBlock Text="名称" Style="{StaticResource FieldLabel}" Margin="0,0,0,5"/>
+                        <TextBox x:Name="NameBox" Text="{Binding Name, UpdateSourceTrigger=PropertyChanged}" LostFocus="Name_LostFocus"/>
+
+                        <TextBlock Text="职责（它负责什么、该怎么做事）" Style="{StaticResource FieldLabel}"/>
+                        <TextBox Text="{Binding Role, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
+                                 TextWrapping="Wrap" MinHeight="62" MaxHeight="150" VerticalScrollBarVisibility="Auto"/>
+
+                        <TextBlock Text="由哪个 AI 驱动" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox ItemsSource="{x:Static local:Store.AiChoices}" DisplayMemberPath="Name"
+                                  SelectedValuePath="Id" SelectedValue="{Binding AiId}"/>
+
+                        <TextBlock Text="所属项目" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="ProjectBox" DisplayMemberPath="Name" SelectionChanged="Project_Changed"/>
+                        <TextBlock x:Name="ProjectNote" TextWrapping="Wrap" FontSize="12" Margin="0,4,0,0"
+                                   Foreground="{StaticResource SubBrush}" Visibility="Collapsed"/>
+
+                        <TextBlock Text="上级" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="ParentBox" DisplayMemberPath="Name" SelectionChanged="Parent_Changed"/>
+                        <CheckBox x:Name="CreateSubBox" Margin="0,10,0,0" Checked="CreateSub_Changed" Unchecked="CreateSub_Changed">
+                            <TextBlock TextWrapping="Wrap" Text="允许它申请新建自己的下级（每次都先问我）"/>
+                        </CheckBox>
+                        <TextBlock x:Name="TeamSummary" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                                   Foreground="{StaticResource SubBrush}"/>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,0"/>
+                        <TextBlock Text="会话查看权限" FontWeight="SemiBold" Margin="0,12,0,0"/>
+                        <TextBlock x:Name="ViewSummary" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                                   Foreground="{StaticResource SubBrush}"/>
+                        <TextBlock Text="额外允许它查看（默认都不允许）" Style="{StaticResource FieldLabel}"/>
+                        <StackPanel x:Name="GrantList"/>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,0"/>
+                        <TextBlock Text="操作文件与代码的权限" FontWeight="SemiBold" Margin="0,12,0,0"/>
+                        <TextBlock Text="级别" Style="{StaticResource FieldLabel}"/>
+                        <ComboBox x:Name="CodeBox" SelectionChanged="Code_Changed">
+                            <ComboBoxItem Content="不允许（默认）"/>
+                            <ComboBoxItem Content="只能查看"/>
+                            <ComboBoxItem Content="可以修改，每次都先问我"/>
+                            <ComboBoxItem x:Name="WriteAutoItem" Content="可以直接修改（自动备份原文件）"/>
+                        </ComboBox>
+                        <TextBlock x:Name="DirLabel" Text="工作目录（它只能碰这个文件夹里的东西）" Style="{StaticResource FieldLabel}"/>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="选择…" Margin="6,0,0,0" Click="Browse_Click"/>
+                            <TextBox x:Name="DirBox" Text="{Binding WorkDir, UpdateSourceTrigger=PropertyChanged}" GotFocus="Dir_GotFocus" LostFocus="Dir_LostFocus"/>
+                        </DockPanel>
+                        <CheckBox x:Name="CmdBox" Content="允许它请求运行命令（每条都要我确认）"
+                                  Margin="0,12,0,0" Checked="Cmd_Changed" Unchecked="Cmd_Changed"/>
+                        <CheckBox x:Name="FullLocalBox" Margin="0,10,0,0" Checked="FullLocal_Changed" Unchecked="FullLocal_Changed">
+                            <TextBlock TextWrapping="Wrap" Foreground="{StaticResource DangerBrush}"
+                                       Text="完全放开本机：在这台电脑上改文件、运行命令都直接做，不再问我"/>
+                        </CheckBox>
+                        <!-- 本机放开了、服务器还没放开：说清楚这个勾不管服务器，列出还会先问的那几台 -->
+                        <TextBlock x:Name="FullLocalServerNote" TextWrapping="Wrap" FontSize="12" Margin="22,4,0,0"
+                                   Foreground="{StaticResource DangerBrush}" Visibility="Collapsed"
+                                   AutomationProperties.AutomationId="FullLocalServerNote"/>
+                        <TextBlock x:Name="CodeSummary" TextWrapping="Wrap" FontSize="12" Margin="0,8,0,0"
+                                   Foreground="{StaticResource SubBrush}"/>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,0"/>
+                        <TextBlock Text="可以使用的服务器" FontWeight="SemiBold" Margin="0,12,0,0"/>
+                        <TextBlock Text="默认一台都不能用。给它分配哪几台、每台能做到哪一步，在这里选。服务器在「设置 → 服务器」里添加。"
+                                   TextWrapping="Wrap" FontSize="12" Margin="0,6,0,6" Foreground="{StaticResource SubBrush}"/>
+                        <StackPanel x:Name="ServerGrantList"/>
+                        <TextBlock x:Name="ServerGrantSummary" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                                   Foreground="{StaticResource SubBrush}"/>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,0"/>
+                        <TextBlock Text="修改面板的权限" FontWeight="SemiBold" Margin="0,12,0,0"/>
+                        <CheckBox x:Name="PanelBox" Margin="0,8,0,0" Checked="Panel_Changed" Unchecked="Panel_Changed">
+                            <TextBlock TextWrapping="Wrap" Text="允许它查看和修改面板上的内容（每次修改都先问我）"/>
+                        </CheckBox>
+                        <TextBlock x:Name="PanelSummary" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0"
+                                   Foreground="{StaticResource SubBrush}"/>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,0"/>
+                        <TextBlock Text="可以使用的外部服务（MCP）" FontWeight="SemiBold" Margin="0,12,0,0"/>
+                        <TextBlock Text="默认一个都不允许。勾上后，它就能使用该服务提供的工具。服务在「设置 → MCP 服务」里添加。"
+                                   TextWrapping="Wrap" FontSize="12" Margin="0,6,0,6" Foreground="{StaticResource SubBrush}"/>
+                        <StackPanel x:Name="McpList"/>
+
+                        <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,16,0,12"/>
+                        <Button x:Name="ChatBtn" Style="{StaticResource PrimaryBtn}" Content="和它聊天" Click="Chat_Click"/>
+                        <Button Content="删除这个主体" Foreground="{StaticResource DangerBrush}" Margin="0,8,0,0"
+                                Click="Delete_Click"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

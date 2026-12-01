@@ -1,0 +1,224 @@
+<?xml version="1.0"?>
+<!-- Rust. Colors are placeholders: the app repaints every named color from the user's color scheme. -->
+<SyntaxDefinition name="Rust" extensions=".rs" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="// comment" />
+	<Color name="String" foreground="#A31515" exampleText="let s = &quot;text&quot;;" />
+	<Color name="Keyword" foreground="#AF00DB" exampleText="fn main() {}" />
+	<Color name="Number" foreground="#098658" exampleText="let x = 0xFF_u8;" />
+	<Color name="Constant" foreground="#0000FF" exampleText="Some(true)" />
+	<Color name="Type" foreground="#267F99" exampleText="let v: Vec&lt;u8&gt;" />
+	<Color name="Function" foreground="#795E26" exampleText="println!(&quot;{}&quot;, f(x));" />
+	<Color name="Variable" foreground="#001080" exampleText="&amp;'a str" />
+	<Color name="Punctuation" foreground="#4B5563" exampleText="a[i] = (b + c);" />
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="#[derive(Debug)]" />
+
+	<RuleSet name="Escapes">
+		<Span begin="\\" end="." />
+	</RuleSet>
+
+	<!-- block comments nest in Rust: /* a /* b */ still a */ -->
+	<RuleSet name="BlockComment">
+		<Span color="Comment" ruleSet="BlockComment" multiline="true">
+			<Begin>/\*</Begin>
+			<End>\*/</End>
+		</Span>
+	</RuleSet>
+
+	<!-- inside #[...]: strings and nested brackets, so "]" in a string or derive(...) does not end it early -->
+	<RuleSet name="AttributeInner">
+		<Span color="String" ruleSet="Escapes" multiline="true">
+			<Begin>"</Begin>
+			<End>"</End>
+		</Span>
+		<Span color="Preprocessor" ruleSet="AttributeInner" multiline="true">
+			<Begin>\[</Begin>
+			<End>\]</End>
+		</Span>
+	</RuleSet>
+
+	<RuleSet>
+		<!-- //, /// and //! comments -->
+		<Span color="Comment">
+			<Begin>//</Begin>
+		</Span>
+		<Span color="Comment" ruleSet="BlockComment" multiline="true">
+			<Begin>/\*</Begin>
+			<End>\*/</End>
+		</Span>
+
+		<!-- attributes: #[derive(Debug)]  #![allow(dead_code)]  (may span lines) -->
+		<Span color="Preprocessor" ruleSet="AttributeInner" multiline="true">
+			<Begin>\#!?\[</Begin>
+			<End>\]</End>
+		</Span>
+
+		<!-- raw strings r"..", r#".."#, r##".."##, r###".."### (also br / cr), no escapes, may span lines -->
+		<Span color="String" multiline="true">
+			<Begin>\b[bc]?r\#\#\#"</Begin>
+			<End>"\#\#\#</End>
+		</Span>
+		<Span color="String" multiline="true">
+			<Begin>\b[bc]?r\#\#"</Begin>
+			<End>"\#\#</End>
+		</Span>
+		<Span color="String" multiline="true">
+			<Begin>\b[bc]?r\#"</Begin>
+			<End>"\#</End>
+		</Span>
+		<Span color="String" multiline="true">
+			<Begin>\b[bc]?r"</Begin>
+			<End>"</End>
+		</Span>
+
+		<!-- "...", b"...", c"...": escapes, may span lines -->
+		<Span color="String" ruleSet="Escapes" multiline="true">
+			<Begin>(?:\b[bc])?"</Begin>
+			<End>"</End>
+		</Span>
+
+		<!-- char / byte literals: 'x' '\n' '\'' '\u{1F600}' b'x'. The whole literal is the begin,
+		     so a lifetime like 'a or a label like 'outer (no closing quote right after) never matches here -->
+		<Span color="String" end="">
+			<Begin>
+				(?: \bb )? '
+				(?: [^'\\\r\n] | [\uD800-\uDBFF][\uDC00-\uDFFF] | \\ (?: x[0-9a-fA-F]{2} | u\{ [0-9a-fA-F_]{1,6} \} | . ) )
+				'
+			</Begin>
+		</Span>
+
+		<Keywords color="Keyword">
+			<Word>as</Word>
+			<Word>async</Word>
+			<Word>await</Word>
+			<Word>break</Word>
+			<Word>const</Word>
+			<Word>continue</Word>
+			<Word>crate</Word>
+			<Word>dyn</Word>
+			<Word>else</Word>
+			<Word>enum</Word>
+			<Word>extern</Word>
+			<Word>fn</Word>
+			<Word>for</Word>
+			<Word>if</Word>
+			<Word>impl</Word>
+			<Word>in</Word>
+			<Word>let</Word>
+			<Word>loop</Word>
+			<Word>match</Word>
+			<Word>mod</Word>
+			<Word>move</Word>
+			<Word>mut</Word>
+			<Word>pub</Word>
+			<Word>ref</Word>
+			<Word>return</Word>
+			<Word>static</Word>
+			<Word>struct</Word>
+			<Word>super</Word>
+			<Word>trait</Word>
+			<Word>type</Word>
+			<Word>unsafe</Word>
+			<Word>use</Word>
+			<Word>where</Word>
+			<Word>while</Word>
+			<Word>yield</Word>
+			<Word>macro_rules</Word>
+		</Keywords>
+
+		<Keywords color="Constant">
+			<Word>self</Word>
+			<Word>Self</Word>
+			<Word>true</Word>
+			<Word>false</Word>
+			<Word>Some</Word>
+			<Word>None</Word>
+			<Word>Ok</Word>
+			<Word>Err</Word>
+		</Keywords>
+
+		<Keywords color="Type">
+			<Word>i8</Word>
+			<Word>i16</Word>
+			<Word>i32</Word>
+			<Word>i64</Word>
+			<Word>i128</Word>
+			<Word>isize</Word>
+			<Word>u8</Word>
+			<Word>u16</Word>
+			<Word>u32</Word>
+			<Word>u64</Word>
+			<Word>u128</Word>
+			<Word>usize</Word>
+			<Word>f32</Word>
+			<Word>f64</Word>
+			<Word>bool</Word>
+			<Word>char</Word>
+			<Word>str</Word>
+			<Word>String</Word>
+			<Word>Vec</Word>
+			<Word>Option</Word>
+			<Word>Result</Word>
+			<Word>Box</Word>
+			<Word>Rc</Word>
+			<Word>Arc</Word>
+			<Word>RefCell</Word>
+			<Word>Cell</Word>
+			<Word>HashMap</Word>
+			<Word>HashSet</Word>
+			<Word>BTreeMap</Word>
+		</Keywords>
+
+		<!-- "union" is only a keyword when it declares one: union Foo { ... }  (a.union(&b) is a call) -->
+		<Rule color="Keyword">
+			\bunion (?= [ \t]+ [A-Za-z_] )
+		</Rule>
+
+		<!-- lifetimes and loop labels: 'a  'static  '_  'outer -->
+		<Rule color="Variable">
+			' [A-Za-z_]\w*
+		</Rule>
+
+		<!-- macro_rules! metavariables: $x  $crate -->
+		<Rule color="Variable">
+			\$ [A-Za-z_]\w*
+		</Rule>
+
+		<!-- fn name, macro_rules! name -->
+		<Rule color="Function">
+			\b (?&lt;= \bfn [ \t]+ ) [A-Za-z_]\w*
+			| \b (?&lt;= \bmacro_rules! [ \t]* ) [A-Za-z_]\w*
+		</Rule>
+
+		<!-- macro invocations: println!  vec!  assert_eq!  (not x != y) -->
+		<Rule color="Function">
+			\b [A-Za-z_]\w* ! (?! = )
+		</Rule>
+
+		<!-- SCREAMING_CASE constants and statics: MAX_SIZE, PI -->
+		<Rule color="Constant">
+			\b [A-Z] [A-Z0-9_]+ \b
+		</Rule>
+
+		<!-- CamelCase type, trait and variant names (also single-letter generics T, U) -->
+		<Rule color="Type">
+			\b [A-Z] \w*
+		</Rule>
+
+		<!-- calls: f(x)  .iter()  collect::<Vec<_>>() -->
+		<Rule color="Function">
+			\b [a-z_]\w* (?= [ \t]* \( | ::&lt; )
+		</Rule>
+
+		<!-- numbers: hex / octal / binary / decimal / float / exponent, underscores, type suffixes -->
+		<Rule color="Number">
+			\b 0x [0-9a-fA-F_]+ (?: [iu] (?: 8|16|32|64|128|size ) )?
+			| \b 0o [0-7_]+ (?: [iu] (?: 8|16|32|64|128|size ) )?
+			| \b 0b [01_]+ (?: [iu] (?: 8|16|32|64|128|size ) )?
+			| \b [0-9] [0-9_]* (?: \. (?! [.A-Za-z_] ) [0-9_]* )? (?: [eE] [+-]? [0-9_]+ )? (?: [iu] (?: 8|16|32|64|128|size ) | f32 | f64 )?
+		</Rule>
+
+		<Rule color="Punctuation">
+			[-+*/%&amp;|^&lt;&gt;=!:;,.~?@$(){}\[\]]
+		</Rule>
+	</RuleSet>
+</SyntaxDefinition>

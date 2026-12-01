@@ -1,0 +1,104 @@
+<Window x:Class="Workpanel.Views.CodeColorsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:Workpanel.Views"
+        Title="代码的配色和显示" Width="900" Height="640" MinWidth="720" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip" ShowInTaskbar="False"
+        Background="{StaticResource BgBrush}" FontFamily="Microsoft YaHei UI" FontSize="13">
+    <DockPanel Margin="16">
+        <!-- 底下的按钮 -->
+        <DockPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" LastChildFill="False">
+            <Button x:Name="ResetBtn" DockPanel.Dock="Left" Content="恢复这一套的原样" Click="Reset_Click"
+                    AutomationProperties.AutomationId="CodeResetBtn"
+                    ToolTip="把自己改过的颜色都去掉，回到上面选的那一套原来的颜色"/>
+            <Button x:Name="OkBtn" DockPanel.Dock="Right" Style="{StaticResource PrimaryBtn}" Content="确定" Margin="8,0,0,0"
+                    IsDefault="True" Click="Ok_Click" AutomationProperties.AutomationId="CodeOkBtn"/>
+            <Button x:Name="CancelBtn" DockPanel.Dock="Right" Content="取消" IsCancel="True"
+                    AutomationProperties.AutomationId="CodeCancelBtn"/>
+        </DockPanel>
+
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="370"/>
+                <ColumnDefinition Width="16"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：设置 -->
+            <Border Background="White" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14,12">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <TextBlock Text="配色" FontWeight="SemiBold" VerticalAlignment="Center" Width="64"/>
+                            <ComboBox x:Name="PresetBox" SelectionChanged="Preset_Changed" AutomationProperties.AutomationId="CodePresetBox"
+                                      AutomationProperties.Name="配色"/>
+                        </DockPanel>
+                        <TextBlock x:Name="MineNote" FontSize="11" Foreground="{StaticResource SubBrush}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   AutomationProperties.AutomationId="CodeMineNote"/>
+
+                        <TextBlock Text="每一类文字的颜色" FontWeight="SemiBold" Margin="0,4,0,6"/>
+                        <TextBlock FontSize="11" Foreground="{StaticResource SubBrush}" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   Text="点色块用 Windows 的取色框挑，或者直接填 #RRGGBB。改了马上能在右边看到。"/>
+                        <ItemsControl x:Name="ColorRows">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,0,0,5">
+                                        <Button DockPanel.Dock="Left" Width="30" Height="22" Padding="0" Margin="0,0,8,0" Click="Swatch_Click"
+                                                Background="{Binding Swatch}" BorderBrush="{StaticResource LineBrush}"
+                                                AutomationProperties.AutomationId="{Binding SwatchId}" AutomationProperties.Name="{Binding Label}"
+                                                ToolTip="挑一个颜色"/>
+                                        <TextBox DockPanel.Dock="Right" Width="86" Text="{Binding Hex, UpdateSourceTrigger=PropertyChanged}"
+                                                 FontFamily="Consolas" VerticalContentAlignment="Center" LostFocus="Hex_LostFocus"
+                                                 AutomationProperties.AutomationId="{Binding HexId}" AutomationProperties.Name="{Binding Label}"
+                                                 BorderBrush="{Binding HexBorder}"/>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Label}"/>
+                                            <TextBlock Text="{Binding Example}" FontSize="11" Foreground="{StaticResource SubBrush}"
+                                                       Visibility="{Binding ExampleVisibility}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Text="显示" FontWeight="SemiBold" Margin="0,12,0,6"/>
+                        <DockPanel Margin="0,0,0,8">
+                            <TextBlock Text="字号" VerticalAlignment="Center" Width="64"/>
+                            <TextBlock x:Name="SizeText" DockPanel.Dock="Right" Width="36" TextAlignment="Right" VerticalAlignment="Center"/>
+                            <Slider x:Name="SizeSlider" Minimum="8" Maximum="40" SmallChange="1" LargeChange="2" IsSnapToTickEnabled="True"
+                                    TickFrequency="1" ValueChanged="Size_Changed" VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="CodeFontSize" AutomationProperties.Name="字号"
+                                    ToolTip="在代码框里按住 Ctrl 滚动鼠标滚轮也能调"/>
+                        </DockPanel>
+                        <CheckBox x:Name="LineNumbersBox" Content="显示行号" Margin="0,0,0,6" Checked="Option_Click" Unchecked="Option_Click"
+                                  AutomationProperties.AutomationId="CodeLineNumbers"/>
+                        <CheckBox x:Name="WrapBox" Content="长的行自动换行" Margin="0,0,0,6" Checked="Option_Click" Unchecked="Option_Click"
+                                  AutomationProperties.AutomationId="CodeWordWrap"/>
+                        <CheckBox x:Name="CurrentLineBox" Content="给光标所在的行加底色" Margin="0,0,0,6" Checked="Option_Click" Unchecked="Option_Click"
+                                  AutomationProperties.AutomationId="CodeCurrentLine"/>
+
+                        <TextBlock Text="语法检查" FontWeight="SemiBold" Margin="0,12,0,6"/>
+                        <CheckBox x:Name="CheckBox" Content="边看边检查语法错误，在出错的地方画红线" Margin="0,0,0,6" Checked="Option_Click" Unchecked="Option_Click"
+                                  AutomationProperties.AutomationId="CodeCheckSyntax"/>
+                        <CheckBox x:Name="AskBox" Content="保存到服务器之前，查出语法错误就先问我" Margin="0,0,0,6" Checked="Option_Click" Unchecked="Option_Click"
+                                  AutomationProperties.AutomationId="CodeAskOnSave"/>
+                        <TextBlock FontSize="11" Foreground="{StaticResource SubBrush}" TextWrapping="Wrap"
+                                   Text="JSON、YAML、XML、JavaScript 是完整的语法检查。Python、Shell、Nginx、SQL、PHP、C 一类、Go、Rust、TypeScript、CSS、Lua 只查括号、引号、缩进、配对的关键字这些最常见的错，所以写的是“可能有错”。只在这台电脑上查，不会在服务器上运行任何东西。"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- 右：预览 -->
+            <DockPanel Grid.Column="2">
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <TextBlock Text="预览" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <ComboBox x:Name="SampleBox" Width="200" HorizontalAlignment="Left" SelectionChanged="Sample_Changed"
+                              AutomationProperties.AutomationId="CodeSampleBox" AutomationProperties.Name="预览哪种代码"/>
+                </DockPanel>
+                <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True">
+                    <local:CodeView x:Name="Preview" EditorId="CodePreview"/>
+                </Border>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</Window>

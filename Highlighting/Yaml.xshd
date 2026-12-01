@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- YAML: Kubernetes manifests, docker-compose, GitHub Actions, Ansible, Helm.
+     Colors are placeholders: the app repaints every color by name from the color scheme of the user.
+     Most tokens are short "token spans" (end="" closes them at once) because span begin regexes see the whole line,
+     so lookbehinds such as "where a value starts" work; a plain <Rule> only sees the text after the previous token.
+     Block scalars (key: |, key: >-, - |): a "gate" span starts at the end of the header line (after its comment, if any);
+     inside it one span per column of the key (0..40) picks the right one. The text is String and ends at the first line
+     that has something at that column or less; then the gate ends too. The per-column copies differ only in the number.
+     Speed on very long lines (up to 20,000 characters): every span begin below is searched from the current position to
+     the end of the line, so a begin must not do much work at each place it is tried. Numbers check "where a value starts"
+     first and then match the number once without backtracking (the old form matched the number, then matched it again
+     backwards inside a lookbehind at every shorter length: cubic on a long run of digits). Templates match exactly the
+     same text as X.{0,400}?YZ, but first try a fast loop over characters other than Y; the slow lazy scan only runs when
+     a lone Y comes first (in a long run of "{" every position used to scan 400 characters one by one). A {% or {# right
+     after another {% / {# is not tried again: the earlier one already reaches the same end. -->
+<SyntaxDefinition name="Yaml" extensions=".yaml;.yml" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+  <Color name="Comment" foreground="#008000" exampleText="# comment"/>
+  <Color name="String" foreground="#A31515" exampleText="name: &quot;text&quot;"/>
+  <Color name="Number" foreground="#098658" exampleText="replicas: 3"/>
+  <Color name="Constant" foreground="#0000FF" exampleText="enabled: true"/>
+  <Color name="Type" foreground="#267F99" exampleText="!!str"/>
+  <Color name="Variable" foreground="#001080" exampleText="&amp;anchor *alias {{ var }}"/>
+  <Color name="Attribute" foreground="#800000" exampleText="key:"/>
+  <Color name="Punctuation" foreground="#6E6E6E" exampleText="- : | &gt; [ ]"/>
+  <Color name="Preprocessor" foreground="#AF00DB" exampleText="%YAML 1.2"/>
+  <Color name="Heading" foreground="#0451A5" fontWeight="bold" exampleText="---"/>
+
+  <RuleSet name="DoubleQuoted">
+    <Rule color="Variable">\$?\{\{(?:(?&gt;[^}]{0,400})\}\}|(?=[^}]{0,399}\}(?!\})).{0,400}?\}\})</Rule>
+    <Rule color="Preprocessor">(?&lt;!\{%)\{%(?:(?&gt;[^%]{0,400})%\}|(?=[^%]{0,399}%(?!\})).{0,400}?%\})</Rule>
+  </RuleSet>
+
+  <RuleSet name="SingleQuoted">
+    <Span begin="''" end=""/>
+    <Rule color="Variable">\$?\{\{(?:(?&gt;[^}]{0,400})\}\}|(?=[^}]{0,399}\}(?!\})).{0,400}?\}\})</Rule>
+    <Rule color="Preprocessor">(?&lt;!\{%)\{%(?:(?&gt;[^%]{0,400})%\}|(?=[^%]{0,399}%(?!\})).{0,400}?%\})</Rule>
+  </RuleSet>
+
+  <RuleSet name="BlockText"/>
+
+  <!-- which column the key of the block scalar is at (only tried on header lines) -->
+  <RuleSet name="BlockPick">
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{0}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{1}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,1}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{2}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,2}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{3}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,3}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{4}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,4}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{5}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,5}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{6}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,6}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{7}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,7}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{8}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,8}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{9}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,9}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{10}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,10}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{11}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,11}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{12}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,12}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{13}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,13}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{14}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,14}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{15}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,15}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{16}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,16}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{17}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,17}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{18}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,18}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{19}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,19}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{20}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,20}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{21}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,21}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{22}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,22}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{23}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,23}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{24}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,24}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{25}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,25}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{26}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,26}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{27}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,27}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{28}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,28}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{29}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,29}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{30}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,30}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{31}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,31}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{32}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,32}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{33}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,33}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{34}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,34}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{35}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,35}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{36}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,36}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{37}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,37}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{38}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,38}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{39}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,39}\S)</End></Span>
+    <Span color="String" ruleSet="BlockText" multiline="true"><Begin>$(?&lt;=^[\- ]{40}(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*(?:\s+\#.*|\s*))</Begin><End>^(?=[ ]{0,40}\S)</End></Span>
+  </RuleSet>
+
+  <!-- after a [ or { : a comma starts a new value (until the end of the line) -->
+  <RuleSet name="Flow">
+    <Span color="Comment"><Begin>(?&lt;=\s)\#</Begin></Span>
+    <!-- templates: {{ var }} / ${{ expr }} (Helm, Ansible, GitHub Actions), {% stmt %}, {# comment #} -->
+    <Span color="Variable" end=""><Begin>\$?\{\{(?:(?&gt;[^}]{0,400})\}\}|(?=[^}]{0,399}\}(?!\})).{0,400}?\}\})</Begin></Span>
+    <Span color="Preprocessor" end=""><Begin>(?&lt;!\{%)\{%(?:(?&gt;[^%]{0,400})%\}|(?=[^%]{0,399}%(?!\})).{0,400}?%\})</Begin></Span>
+    <Span color="Comment" end=""><Begin>(?&lt;!\{\#)\{\#(?:(?&gt;[^\#]{0,400})\#\}|(?=[^\#]{0,399}\#(?!\})).{0,400}?\#\})</Begin></Span>
+    <!-- keys: "quoted": / 'quoted': / plain (app.kubernetes.io/name:) -->
+    <Span color="Attribute" ruleSet="DoubleQuoted"><Begin>"(?&lt;=(?:[\[{,]\s*)")(?=(?:[^"\\]|\\.)*"\s*:)</Begin><End>"(?&lt;=[^\\](?:\\\\)*")</End></Span>
+    <Span color="Attribute" ruleSet="SingleQuoted"><Begin>'(?&lt;=(?:[\[{,]\s*)')(?=(?:[^']|'')*'\s*:)</Begin><End>'</End></Span>
+    <Span color="Attribute" end=""><Begin>(?:[^\s\-?:,\[\]{}\#&amp;*!|&gt;'"%@`]|[\-?:](?=[^\s,\[\]{}]))(?&lt;=(?:[\[{,]\s*).)(?:[^:\s,\[\]{}]|:(?=[^\s,\[\]{}])|\s+(?=[^\s\#:,\[\]{}]))*(?=\s*:(?:\s|$|[,\]}]))</Begin></Span>
+    <!-- quoted values, only where a value starts (so it's / don't inside plain text stay plain) -->
+    <Span color="String" ruleSet="DoubleQuoted"><Begin>"(?&lt;=(?:[\[{,]\s*|:\s+|["']:\s*|\s[!&amp;][^\s,\[\]{}]*\s+)")</Begin><End>"(?&lt;=[^\\](?:\\\\)*")</End></Span>
+    <Span color="String" ruleSet="SingleQuoted"><Begin>'(?&lt;=(?:[\[{,]\s*|:\s+|["']:\s*|\s[!&amp;][^\s,\[\]{}]*\s+)')</Begin><End>'</End></Span>
+    <!-- anchors &name, aliases *name, tags !!str !Ref !GetAtt -->
+    <Span color="Variable" end=""><Begin>[&amp;*](?&lt;=(?:[\[{,]\s*|:\s+|["']:\s*|\s[!&amp;][^\s,\[\]{}]*\s+)[&amp;*])[^\s,\[\]{}]+</Begin></Span>
+    <Span color="Type" end=""><Begin>!(?&lt;=(?:[\[{,]\s*|:\s+|["']:\s*|\s[!&amp;][^\s,\[\]{}]*\s+)!)[^\s,\[\]{}]*</Begin></Span>
+    <!-- whole values only: constants and numbers ("true story", "1.2.3" stay plain) -->
+    <Span color="Constant" end=""><Begin>(?:true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|null|Null|NULL|~)(?&lt;=(?:[\[{,]\s*|:\s+|["']:\s*|\s[!&amp;][^\s,\[\]{}]*\s+)(?:true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|null|Null|NULL|~))(?=\s*$|\s+\#|\s*[,\]}])</Begin></Span>
+    <Span color="Number" end=""><Begin>(?=[\-+]?[.0-9])(?&lt;=(?:[\[{,]\s*|:\s+|["']:\s*|\s[!&amp;][^\s,\[\]{}]*\s+))(?&gt;[\-+]?(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\.(?:inf|Inf|INF|nan|NaN|NAN)|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][\-+]?[0-9]+)?))(?=\s*$|\s+\#|\s*[,\]}])</Begin></Span>
+    <Span color="Punctuation" end=""><Begin>:(?=\s|$|[,\]}])|(?&lt;=["']):|[,\[\]{}]</Begin></Span>
+  </RuleSet>
+
+  <RuleSet>
+    <!-- block scalar whose header line ends in a comment ("run: |  # note"): the comment is the span begin -->
+    <Span ruleSet="BlockPick" multiline="true"><Begin color="Comment">\#(?&lt;=^[\- ]*(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*\s+\#).*</Begin><End>^</End></Span>
+
+    <!-- comment: # at line start or after whitespace (not "a#b", not inside quotes) -->
+    <Span color="Comment"><Begin>(?&lt;=^|\s)\#</Begin></Span>
+    <!-- %YAML / %TAG directives -->
+    <Span color="Preprocessor"><Begin>^%(?=[A-Za-z])</Begin></Span>
+    <!-- document start / end markers -->
+    <Span color="Heading" end=""><Begin>^(?:---|\.\.\.)(?=\s|$)</Begin></Span>
+    <!-- templates: {{ var }} / ${{ expr }} (Helm, Ansible, GitHub Actions), {% stmt %}, {# comment #} -->
+    <Span color="Variable" end=""><Begin>\$?\{\{(?:(?&gt;[^}]{0,400})\}\}|(?=[^}]{0,399}\}(?!\})).{0,400}?\}\})</Begin></Span>
+    <Span color="Preprocessor" end=""><Begin>(?&lt;!\{%)\{%(?:(?&gt;[^%]{0,400})%\}|(?=[^%]{0,399}%(?!\})).{0,400}?%\})</Begin></Span>
+    <Span color="Comment" end=""><Begin>(?&lt;!\{\#)\{\#(?:(?&gt;[^\#]{0,400})\#\}|(?=[^\#]{0,399}\#(?!\})).{0,400}?\#\})</Begin></Span>
+    <!-- keys: "quoted": / 'quoted': / plain (app.kubernetes.io/name:) -->
+    <Span color="Attribute" ruleSet="DoubleQuoted"><Begin>"(?&lt;=(?:^\s*(?:[\-?]\s+){0,16})")(?=(?:[^"\\]|\\.)*"\s*:)</Begin><End>"(?&lt;=[^\\](?:\\\\)*")</End></Span>
+    <Span color="Attribute" ruleSet="SingleQuoted"><Begin>'(?&lt;=(?:^\s*(?:[\-?]\s+){0,16})')(?=(?:[^']|'')*'\s*:)</Begin><End>'</End></Span>
+    <Span color="Attribute" end=""><Begin>(?:[^\s\-?:,\[\]{}\#&amp;*!|&gt;'"%@`]|[\-?:](?=[^\s,\[\]{}]))(?&lt;=(?:^\s*(?:[\-?]\s+){0,16}).)(?:[^:\s,\[\]{}]|:(?=[^\s,\[\]{}])|\s+(?=[^\s\#:,\[\]{}]))*(?=\s*:(?:\s|$))</Begin></Span>
+    <!-- quoted values, only where a value starts (so it's / don't inside plain text stay plain) -->
+    <Span color="String" ruleSet="DoubleQuoted"><Begin>"(?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)")</Begin><End>"(?&lt;=[^\\](?:\\\\)*")</End></Span>
+    <Span color="String" ruleSet="SingleQuoted"><Begin>'(?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)')</Begin><End>'</End></Span>
+    <!-- anchors &name, aliases *name, tags !!str !Ref !GetAtt -->
+    <Span color="Variable" end=""><Begin>[&amp;*](?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)[&amp;*])[^\s,\[\]{}]+</Begin></Span>
+    <Span color="Type" end=""><Begin>!(?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)!)[^\s,\[\]{}]*</Begin></Span>
+    <!-- whole values only: constants and numbers ("true story", "1.2.3" stay plain) -->
+    <Span color="Constant" end=""><Begin>(?:true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|null|Null|NULL|~)(?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)(?:true|True|TRUE|false|False|FALSE|yes|Yes|YES|no|No|NO|on|On|ON|off|Off|OFF|null|Null|NULL|~))(?=\s*$|\s+\#)</Begin></Span>
+    <Span color="Number" end=""><Begin>(?=[\-+]?[.0-9])(?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+))(?&gt;[\-+]?(?:0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|\.(?:inf|Inf|INF|nan|NaN|NAN)|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][\-+]?[0-9]+)?))(?=\s*$|\s+\#)</Begin></Span>
+    <!-- flow collection [ ... ] / { ... }: flow rules from here to the end of the line -->
+    <Span ruleSet="Flow"><Begin color="Punctuation">[\[{](?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)[\[{])</Begin></Span>
+    <!-- block scalar indicators | |- > >+ ; list dashes and ? / : indicators; mapping colons -->
+    <Span color="Punctuation" end=""><Begin>[|&gt;](?&lt;=(?:^\s*(?:[\-?:]\s+){0,16}|:\s+|(?:^|\s)[!&amp;][^\s,\[\]{}]*\s+)[|&gt;])[\-+0-9]*(?=\s*$|\s+\#)</Begin></Span>
+    <Span color="Punctuation" end=""><Begin>[\-?:](?&lt;=^\s*(?:[\-?:]\s+){0,16}[\-?:])(?=\s|$)</Begin></Span>
+    <Span color="Punctuation" end=""><Begin>:(?=\s|$)|(?&lt;=["']):</Begin></Span>
+    <!-- the end of a flow collection that started on an earlier line -->
+    <Span color="Punctuation" end=""><Begin>[\]}](?=\s*$|\s*[,\]}:]|\s+\#)|,(?=\s*$|\s+\#)</Begin></Span>
+
+    <!-- block scalar without a comment on its header line: starts (empty) at the end of the header line -->
+    <Span ruleSet="BlockPick" multiline="true"><Begin>$(?&lt;=^[\- ]*(?:[^\s\-][^\#]*:|-)\s+(?:[!&amp;]\S*\s+){0,2}[|&gt;][\-+0-9]*\s*)</Begin><End>^</End></Span>
+  </RuleSet>
+</SyntaxDefinition>

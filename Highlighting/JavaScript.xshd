@@ -1,0 +1,167 @@
+<?xml version="1.0"?>
+<!--
+  Workpanel: JavaScript (.js .mjs .cjs .jsx). Replaces AvalonEdit's built-in "JavaScript"; HTML embeds it by that name.
+  The colors below are placeholders: the app repaints every color by its name from the user's color scheme.
+  Rules only see the text between spans, so a lookbehind in a <Rule> cannot look into a string or comment before it.
+-->
+<SyntaxDefinition name="JavaScript" extensions=".js;.mjs;.cjs;.jsx" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="// comment" />
+	<Color name="String" foreground="#A31515" exampleText="'text'" />
+	<Color name="Keyword" foreground="#AF00DB" exampleText="return" />
+	<Color name="Number" foreground="#098658" exampleText="0x1F" />
+	<Color name="Constant" foreground="#0000FF" exampleText="null" />
+	<Color name="Type" foreground="#267F99" exampleText="new Promise" />
+	<Color name="Function" foreground="#795E26" exampleText="foo()" />
+	<Color name="Punctuation" foreground="#4B5563" exampleText="=&gt;" />
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="#!/usr/bin/env node" />
+	<!-- code inside ${ ... } of a template literal: plain text color, not the string color around it -->
+	<Color name="Text" foreground="#1E2330" exampleText="`${name}`" />
+
+	<!-- How strings and /regex/ are written here (speed on very long lines; AvalonEdit colors on the UI thread):
+	     AvalonEdit re-searches a span's end after every nested span ends (each escape), and the end of a one-line
+	     span is wrapped as "($|end)", which cannot be searched quickly: a long line full of escapes was quadratic.
+	     So '...', "...", /regex/ and a regex's [...] are multiline="true" with an end anchored at the current
+	     position, \G ... (?: end | $ ): it still always ends on the same line (at $), and every character where it
+	     stops starts a nested span below, so it can never run past the line.
+	     Begin/end written as attributes get no color of their own (the app paints a <Begin>/<End> element without
+	     a color as Punctuation), so the quotes and the text taken by such an end keep the string color. In a regex
+	     the "/" and "/flags" were <Begin>/<End> elements (Punctuation); its text is therefore its own small span
+	     (String) and the end only takes the closing "/flags". -->
+
+	<!-- \\ followed by any character, inside strings -->
+	<RuleSet name="Escapes">
+		<Span begin="\\" end="." />
+	</RuleSet>
+
+	<!-- inside /regex/ -->
+	<RuleSet name="Regex">
+		<Span begin="\\" end="." />
+		<!-- [...] may contain an unescaped / -->
+		<Span begin="\[" end="\G[^\]\\]*(?:\]|$)" multiline="true" ruleSet="Escapes" />
+		<!-- the rest of the regex text, up to the next \ [ or / -->
+		<Span color="String" begin="[^/\\\[]+" end="\G" />
+	</RuleSet>
+
+	<!-- inside `template literal` -->
+	<RuleSet name="Template">
+		<Span begin="\\" end="." />
+		<Span color="Text" ruleSet="Interpolation" multiline="true">
+			<Begin color="Punctuation">\$\{</Begin>
+			<End color="Punctuation">\}</End>
+		</Span>
+	</RuleSet>
+
+	<!-- inside ${ ... }: code again; nested { } are counted so the right } ends it -->
+	<RuleSet name="Interpolation">
+		<Span ruleSet="Interpolation" multiline="true">
+			<Begin color="Punctuation">\{</Begin>
+			<End color="Punctuation">\}</End>
+		</Span>
+		<Import ruleSet="Code" />
+	</RuleSet>
+
+	<RuleSet name="Code">
+		<Span color="Comment" multiline="true" begin="/\*" end="\*/" />
+		<!-- a // comment also stops in front of "</script>": in an HTML page that closes the script element
+		     (HTML embeds this definition by the name "JavaScript"), so after "<script>f(); // note</script>"
+		     the rest of the page is HTML again -->
+		<Span color="Comment" begin="//" end="(?=&lt;/(?i:script)&gt;)" />
+
+		<!-- /regex/flags only where a value is expected: after ( , = : [ ! &amp; | ? { } ; =&gt;, at line start,
+		     or after return typeof case ...; never "a / b / c". "/&gt;" (JSX) is not a regex. -->
+		<Span color="String" ruleSet="Regex" multiline="true">
+			<Begin>
+				(?: (?&lt;=[(,=:\[!&amp;|?{};][ \t]*)
+				  | (?&lt;=^[ \t]*)
+				  | (?&lt;==&gt;[ \t]*)
+				  | (?&lt;=(?&lt;![\w$.])(?:return|typeof|case|throw|yield|await|void|delete|in|instanceof|else|do)[ \t]*)
+				)
+				/(?![/*&gt;])
+			</Begin>
+			<End>\G(?:/[a-zA-Z]*|$)</End>
+		</Span>
+
+		<Span color="String" multiline="true" ruleSet="Template" begin="`" end="`" />
+		<Span color="String" ruleSet="Escapes" multiline="true" begin="&quot;" end="\G[^&quot;\\]*(?:&quot;|$)" />
+		<Span color="String" ruleSet="Escapes" multiline="true" begin="'" end="\G[^'\\]*(?:'|$)" />
+
+		<!-- @decorator -->
+		<Rule color="Preprocessor">
+			@[\p{L}_$](?&gt;[\w$]*)(?:\.[\p{L}_$](?&gt;[\w$]*))*
+		</Rule>
+
+		<!-- 0x1F 0b1010 0o17 1_000 1.5e-3 .5 123n -->
+		<Rule color="Number">
+			(?&lt;![\w$])
+			(?: 0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*n?
+			  | 0[bB][01](?:_?[01])*n?
+			  | 0[oO][0-7](?:_?[0-7])*n?
+			  | (?:[0-9](?:_?[0-9])*(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?n?
+			)
+		</Rule>
+
+		<!-- words that are keywords only in some places: get/set before a member name, async before a function,
+		     from before the module string, of in for-of, as in import/export -->
+		<Rule color="Keyword">
+			(?&lt;![\w$])(?&lt;!(?&lt;!\.)\.)
+			(?: (?:get|set)(?=[ \t]+[\p{L}_$\[\#])
+			  | async(?=[ \t]*\(|[ \t]+[\p{L}_$\[*])
+			  | from(?=[ \t]*$)
+			)
+			| (?&lt;=[\w$\])}][ \t]+)of(?=[ \t])
+			| (?&lt;=(?:^|[\w$*\])}])[ \t]+)as(?=[ \t]+(?:[\p{L}_${\[(]|$))
+		</Rule>
+
+		<!-- keywords; not after a single "." (promise.catch(), map.delete(), obj.default)
+		     and not as an object key ({ new: 1, delete: f }), except "default:" in a switch -->
+		<Rule color="Keyword">
+			(?&lt;![\w$])(?&lt;!(?&lt;!\.)\.)
+			(?: default
+			  | (?:break|case|catch|class|const|continue|debugger|delete|do|else|export|extends|finally|for|function
+			      |if|import|in|instanceof|let|new|return|static|super|switch|throw|try|typeof|var|void|while|with|yield|await)
+			    (?![\w$])(?![ \t]*:)
+			)
+			(?![\w$])
+		</Rule>
+
+		<Rule color="Constant">
+			(?&lt;![\w$])(?:true|false|null|undefined|NaN|Infinity|this)(?![\w$])
+		</Rule>
+
+		<!-- class Name, new Name, extends Name, instanceof Name -->
+		<Rule color="Type">
+			(?&lt;=(?&lt;![\w$])class[ \t]+)[\p{L}_$](?&gt;[\w$]*)
+			| (?&lt;=(?&lt;![\w$])(?:new|extends|instanceof)[ \t]+)[A-Z](?&gt;[\w$]*)
+		</Rule>
+
+		<!-- well-known globals and built-in classes -->
+		<Rule color="Type">
+			(?&lt;![\w$])(?&lt;!(?&lt;!\.)\.)
+			(?:console|Object|Array|String|Number|Boolean|Math|JSON|Date|RegExp|Map|Set|WeakMap|WeakSet|WeakRef|Promise|Symbol|BigInt
+			  |Error|TypeError|RangeError|SyntaxError|ReferenceError|EvalError|URIError|AggregateError|Reflect|Proxy|Intl|Atomics
+			  |ArrayBuffer|SharedArrayBuffer|DataView|Int8Array|Uint8Array|Uint8ClampedArray|Int16Array|Uint16Array|Int32Array|Uint32Array
+			  |Float32Array|Float64Array|BigInt64Array|BigUint64Array|Function|Buffer|URL|URLSearchParams
+			  |require|module|exports|process|window|document|globalThis|navigator|fetch
+			  |setTimeout|setInterval|setImmediate|clearTimeout|clearInterval|clearImmediate|queueMicrotask)
+			(?![\w$])
+		</Rule>
+
+		<!-- name( ... and  name = function / name = (...) =>  / name = x => -->
+		<Rule color="Function">
+			(?&lt;![\w$])[\p{L}_$](?&gt;[\w$]*)
+			(?= [ \t]*\(
+			  | [ \t]*=[ \t]*(?:async[ \t]*)?(?:function(?![\w$])|\([^()]*\)[ \t]*=&gt;|[\p{L}_$][\w$]*[ \t]*=&gt;)
+			)
+		</Rule>
+
+		<Rule color="Punctuation">
+			(?:[-+*/%=&lt;&gt;!&amp;|^~?:;,(){}\[\]]|\.(?![0-9]))+
+		</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<!-- #!/usr/bin/env node -->
+		<Span color="Preprocessor" begin="^\#!" />
+		<Import ruleSet="Code" />
+	</RuleSet>
+</SyntaxDefinition>

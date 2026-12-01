@@ -1,0 +1,565 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SQL: MySQL / MariaDB (mysqldump), PostgreSQL (pg_dump, functions), SQLite, plain SQL and migration files.
+  Colors are placeholders: the app repaints every color by name from the user's color scheme.
+  Element content is compiled with IgnorePatternWhitespace (escape # and spaces there).
+  Span regexes see the whole line; Rule regexes only see the text after the previous match.
+-->
+<SyntaxDefinition name="Sql" extensions=".sql;.mysql;.pgsql;.psql" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" />
+	<Color name="String" foreground="#A31515" />
+	<Color name="Keyword" foreground="#0000FF" />
+	<Color name="Type" foreground="#267F99" />
+	<Color name="Function" foreground="#795E26" />
+	<Color name="Constant" foreground="#0451A5" />
+	<Color name="Number" foreground="#098658" />
+	<Color name="Variable" foreground="#001080" />
+	<Color name="Attribute" foreground="#E50000" />
+	<Color name="Preprocessor" foreground="#AF00DB" />
+	<Color name="Punctuation" foreground="#555555" />
+
+	<RuleSet name="Code" ignoreCase="true">
+		<!-- MySQL version comments run as code: /*!40101 SET NAMES utf8 */ -->
+		<Span ruleSet="Code" multiline="true">
+			<Begin color="Preprocessor">/\*!\d*</Begin>
+			<End color="Preprocessor">\*/</End>
+		</Span>
+		<Span color="Comment" multiline="true">
+			<Begin>/\*</Begin>
+			<End>\*/</End>
+		</Span>
+		<Span color="Comment">
+			<Begin>--</Begin>
+		</Span>
+		<!-- MySQL # comment at line start -->
+		<Span color="Comment">
+			<Begin>^[ \t]*\#</Begin>
+		</Span>
+		<!-- psql meta-commands at line start: \connect db, \i file, \. (end of COPY data) -->
+		<Span color="Preprocessor">
+			<Begin>^\\</Begin>
+		</Span>
+		<!-- DELIMITER $$ / DELIMITER ;; : the new delimiter is not the start of a string -->
+		<Span color="Punctuation">
+			<Begin color="Keyword">\bDELIMITER\b</Begin>
+		</Span>
+
+		<!--
+		  Strings and quoted names: the end regex eats the content itself (\G = where the search starts,
+		  atomic so it never backtracks), with '' and backslash escapes inside. Nested escape spans would be
+		  searched to the end of the line for every string: quadratic on mysqldump's long INSERT lines.
+		  A string that is not closed on this line continues on the next one.
+		-->
+		<Span color="String" multiline="true">
+			<Begin>'</Begin>
+			<End>\G(?>(?:[^'\\]|\\.|'')*)'</End>
+		</Span>
+
+		<!--
+		  PostgreSQL dollar quoting. No back references in span ends, so one span per common tag.
+		  $$ right after END or glued to a name is a MySQL delimiter (END$$, DROP PROCEDURE p$$), not an opening quote.
+		-->
+		<Span color="String" multiline="true">
+			<Begin>(?&lt;![\w$)])(?&lt;!\bEND\s*)\$\$</Begin>
+			<End>\$\$</End>
+		</Span>
+		<Span color="String" multiline="true"><Begin>\$body\$</Begin><End>\$body\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$function\$</Begin><End>\$function\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$func\$</Begin><End>\$func\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$fn\$</Begin><End>\$fn\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$proc\$</Begin><End>\$proc\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$procedure\$</Begin><End>\$procedure\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$trigger\$</Begin><End>\$trigger\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$sql\$</Begin><End>\$sql\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$plpgsql\$</Begin><End>\$plpgsql\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$do\$</Begin><End>\$do\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$code\$</Begin><End>\$code\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$q\$</Begin><End>\$q\$</End></Span>
+		<Span color="String" multiline="true"><Begin>\$_\$</Begin><End>\$_\$</End></Span>
+
+		<!-- quoted identifiers: "name" (PostgreSQL, standard) and `name` (MySQL) -->
+		<Span color="Attribute">
+			<Begin>"</Begin>
+			<End>\G(?>(?:[^"]|"")*)"</End>
+		</Span>
+		<Span color="Attribute">
+			<Begin>`</Begin>
+			<End>\G(?>(?:[^`]|``)*)`</End>
+		</Span>
+
+		<Keywords color="Constant">
+			<Word>TRUE</Word>
+			<Word>FALSE</Word>
+			<Word>NULL</Word>
+			<Word>UNKNOWN</Word>
+		</Keywords>
+
+		<Keywords color="Type">
+			<Word>INT</Word>
+			<Word>INTEGER</Word>
+			<Word>BIGINT</Word>
+			<Word>SMALLINT</Word>
+			<Word>TINYINT</Word>
+			<Word>MEDIUMINT</Word>
+			<Word>INT2</Word>
+			<Word>INT4</Word>
+			<Word>INT8</Word>
+			<Word>SERIAL</Word>
+			<Word>BIGSERIAL</Word>
+			<Word>SMALLSERIAL</Word>
+			<Word>SERIAL4</Word>
+			<Word>SERIAL8</Word>
+			<Word>VARCHAR</Word>
+			<Word>NVARCHAR</Word>
+			<Word>CHAR</Word>
+			<Word>NCHAR</Word>
+			<Word>CHARACTER</Word>
+			<Word>VARYING</Word>
+			<Word>TEXT</Word>
+			<Word>TINYTEXT</Word>
+			<Word>MEDIUMTEXT</Word>
+			<Word>LONGTEXT</Word>
+			<Word>CITEXT</Word>
+			<Word>BOOLEAN</Word>
+			<Word>BOOL</Word>
+			<Word>DATE</Word>
+			<Word>TIME</Word>
+			<Word>TIMETZ</Word>
+			<Word>TIMESTAMP</Word>
+			<Word>TIMESTAMPTZ</Word>
+			<Word>DATETIME</Word>
+			<Word>INTERVAL</Word>
+			<Word>DECIMAL</Word>
+			<Word>NUMERIC</Word>
+			<Word>FLOAT</Word>
+			<Word>FLOAT4</Word>
+			<Word>FLOAT8</Word>
+			<Word>DOUBLE</Word>
+			<Word>PRECISION</Word>
+			<Word>REAL</Word>
+			<Word>MONEY</Word>
+			<Word>JSON</Word>
+			<Word>JSONB</Word>
+			<Word>XML</Word>
+			<Word>UUID</Word>
+			<Word>BLOB</Word>
+			<Word>TINYBLOB</Word>
+			<Word>MEDIUMBLOB</Word>
+			<Word>LONGBLOB</Word>
+			<Word>BYTEA</Word>
+			<Word>BINARY</Word>
+			<Word>VARBINARY</Word>
+			<Word>BIT</Word>
+			<Word>VARBIT</Word>
+			<Word>ENUM</Word>
+			<Word>ARRAY</Word>
+			<Word>INET</Word>
+			<Word>CIDR</Word>
+			<Word>MACADDR</Word>
+			<Word>OID</Word>
+			<Word>REGCLASS</Word>
+			<Word>TSVECTOR</Word>
+			<Word>TSQUERY</Word>
+			<Word>HSTORE</Word>
+			<Word>GEOMETRY</Word>
+			<Word>GEOGRAPHY</Word>
+			<Word>POINT</Word>
+			<Word>POLYGON</Word>
+			<Word>RECORD</Word>
+			<Word>VOID</Word>
+			<Word>NUMBER</Word>
+			<Word>VARCHAR2</Word>
+			<Word>CLOB</Word>
+		</Keywords>
+
+		<Keywords color="Function">
+			<Word>COUNT</Word>
+			<Word>SUM</Word>
+			<Word>AVG</Word>
+			<Word>MIN</Word>
+			<Word>MAX</Word>
+			<Word>COALESCE</Word>
+			<Word>NULLIF</Word>
+			<Word>IFNULL</Word>
+			<Word>ISNULL</Word>
+			<Word>NVL</Word>
+			<Word>GREATEST</Word>
+			<Word>LEAST</Word>
+			<Word>NOW</Word>
+			<Word>CURRENT_TIMESTAMP</Word>
+			<Word>CURRENT_DATE</Word>
+			<Word>CURRENT_TIME</Word>
+			<Word>LOCALTIMESTAMP</Word>
+			<Word>LOCALTIME</Word>
+			<Word>CURDATE</Word>
+			<Word>CURTIME</Word>
+			<Word>SYSDATE</Word>
+			<Word>CURRENT_USER</Word>
+			<Word>SESSION_USER</Word>
+			<Word>CONCAT</Word>
+			<Word>CONCAT_WS</Word>
+			<Word>SUBSTRING</Word>
+			<Word>SUBSTR</Word>
+			<Word>LENGTH</Word>
+			<Word>CHAR_LENGTH</Word>
+			<Word>OCTET_LENGTH</Word>
+			<Word>LOWER</Word>
+			<Word>UPPER</Word>
+			<Word>TRIM</Word>
+			<Word>LTRIM</Word>
+			<Word>RTRIM</Word>
+			<Word>LPAD</Word>
+			<Word>RPAD</Word>
+			<Word>POSITION</Word>
+			<Word>STRPOS</Word>
+			<Word>INSTR</Word>
+			<Word>LOCATE</Word>
+			<Word>SPLIT_PART</Word>
+			<Word>REGEXP_REPLACE</Word>
+			<Word>REGEXP_MATCHES</Word>
+			<Word>FORMAT</Word>
+			<Word>ROUND</Word>
+			<Word>FLOOR</Word>
+			<Word>CEIL</Word>
+			<Word>CEILING</Word>
+			<Word>ABS</Word>
+			<Word>MOD</Word>
+			<Word>POWER</Word>
+			<Word>SQRT</Word>
+			<Word>RANDOM</Word>
+			<Word>RAND</Word>
+			<Word>CAST</Word>
+			<Word>CONVERT</Word>
+			<Word>EXTRACT</Word>
+			<Word>DATE_TRUNC</Word>
+			<Word>DATE_PART</Word>
+			<Word>DATE_FORMAT</Word>
+			<Word>DATE_ADD</Word>
+			<Word>DATE_SUB</Word>
+			<Word>DATEDIFF</Word>
+			<Word>AGE</Word>
+			<Word>TO_CHAR</Word>
+			<Word>TO_DATE</Word>
+			<Word>TO_TIMESTAMP</Word>
+			<Word>TO_NUMBER</Word>
+			<Word>UNIX_TIMESTAMP</Word>
+			<Word>FROM_UNIXTIME</Word>
+			<Word>STR_TO_DATE</Word>
+			<Word>STRFTIME</Word>
+			<Word>JULIANDAY</Word>
+			<Word>STRING_AGG</Word>
+			<Word>ARRAY_AGG</Word>
+			<Word>GROUP_CONCAT</Word>
+			<Word>JSON_AGG</Word>
+			<Word>JSONB_AGG</Word>
+			<Word>JSON_BUILD_OBJECT</Word>
+			<Word>JSONB_BUILD_OBJECT</Word>
+			<Word>JSON_OBJECT</Word>
+			<Word>JSON_ARRAY</Word>
+			<Word>JSON_EXTRACT</Word>
+			<Word>TO_JSON</Word>
+			<Word>TO_JSONB</Word>
+			<Word>ROW_TO_JSON</Word>
+			<Word>ROW_NUMBER</Word>
+			<Word>RANK</Word>
+			<Word>DENSE_RANK</Word>
+			<Word>NTILE</Word>
+			<Word>LAG</Word>
+			<Word>LEAD</Word>
+			<Word>FIRST_VALUE</Word>
+			<Word>LAST_VALUE</Word>
+			<Word>UNNEST</Word>
+			<Word>GENERATE_SERIES</Word>
+			<Word>ARRAY_LENGTH</Word>
+			<Word>NEXTVAL</Word>
+			<Word>CURRVAL</Word>
+			<Word>SETVAL</Word>
+			<Word>LASTVAL</Word>
+			<Word>LAST_INSERT_ID</Word>
+			<Word>GEN_RANDOM_UUID</Word>
+			<Word>UUID_GENERATE_V4</Word>
+			<Word>MD5</Word>
+			<Word>SHA1</Word>
+			<Word>SHA2</Word>
+			<Word>ENCODE</Word>
+			<Word>DECODE</Word>
+			<Word>HEX</Word>
+			<Word>UNHEX</Word>
+			<Word>REVERSE</Word>
+			<Word>TYPEOF</Word>
+			<Word>IIF</Word>
+			<Word>VERSION</Word>
+			<Word>PG_SLEEP</Word>
+			<Word>SLEEP</Word>
+		</Keywords>
+
+		<Keywords color="Keyword">
+			<Word>SELECT</Word>
+			<Word>FROM</Word>
+			<Word>WHERE</Word>
+			<Word>INSERT</Word>
+			<Word>INTO</Word>
+			<Word>VALUES</Word>
+			<Word>UPDATE</Word>
+			<Word>SET</Word>
+			<Word>DELETE</Word>
+			<Word>MERGE</Word>
+			<Word>MATCHED</Word>
+			<Word>CREATE</Word>
+			<Word>TABLE</Word>
+			<Word>TABLES</Word>
+			<Word>ALTER</Word>
+			<Word>ADD</Word>
+			<Word>COLUMN</Word>
+			<Word>DROP</Word>
+			<Word>RENAME</Word>
+			<Word>MODIFY</Word>
+			<Word>CHANGE</Word>
+			<Word>INDEX</Word>
+			<Word>VIEW</Word>
+			<Word>MATERIALIZED</Word>
+			<Word>REFRESH</Word>
+			<Word>CONCURRENTLY</Word>
+			<Word>DATABASE</Word>
+			<Word>SCHEMA</Word>
+			<Word>SEQUENCE</Word>
+			<Word>EXTENSION</Word>
+			<Word>DOMAIN</Word>
+			<Word>TABLESPACE</Word>
+			<Word>TEMPORARY</Word>
+			<Word>TEMP</Word>
+			<Word>UNLOGGED</Word>
+			<Word>PRIMARY</Word>
+			<Word>KEY</Word>
+			<Word>KEYS</Word>
+			<Word>FOREIGN</Word>
+			<Word>REFERENCES</Word>
+			<Word>CONSTRAINT</Word>
+			<Word>UNIQUE</Word>
+			<Word>CHECK</Word>
+			<Word>DEFAULT</Word>
+			<Word>GENERATED</Word>
+			<Word>ALWAYS</Word>
+			<Word>IDENTITY</Word>
+			<Word>STORED</Word>
+			<Word>VIRTUAL</Word>
+			<Word>JOIN</Word>
+			<Word>LEFT</Word>
+			<Word>RIGHT</Word>
+			<Word>INNER</Word>
+			<Word>OUTER</Word>
+			<Word>FULL</Word>
+			<Word>CROSS</Word>
+			<Word>NATURAL</Word>
+			<Word>STRAIGHT_JOIN</Word>
+			<Word>LATERAL</Word>
+			<Word>ON</Word>
+			<Word>USING</Word>
+			<Word>AS</Word>
+			<Word>AND</Word>
+			<Word>OR</Word>
+			<Word>XOR</Word>
+			<Word>NOT</Word>
+			<Word>IS</Word>
+			<Word>IN</Word>
+			<Word>EXISTS</Word>
+			<Word>BETWEEN</Word>
+			<Word>LIKE</Word>
+			<Word>ILIKE</Word>
+			<Word>SIMILAR</Word>
+			<Word>ESCAPE</Word>
+			<Word>REGEXP</Word>
+			<Word>RLIKE</Word>
+			<Word>GLOB</Word>
+			<Word>ANY</Word>
+			<Word>SOME</Word>
+			<Word>DIV</Word>
+			<Word>LIMIT</Word>
+			<Word>OFFSET</Word>
+			<Word>FETCH</Word>
+			<Word>FIRST</Word>
+			<Word>LAST</Word>
+			<Word>NEXT</Word>
+			<Word>ROW</Word>
+			<Word>ROWS</Word>
+			<Word>ONLY</Word>
+			<Word>NULLS</Word>
+			<Word>ORDER</Word>
+			<Word>BY</Word>
+			<Word>GROUP</Word>
+			<Word>HAVING</Word>
+			<Word>UNION</Word>
+			<Word>INTERSECT</Word>
+			<Word>EXCEPT</Word>
+			<Word>ALL</Word>
+			<Word>DISTINCT</Word>
+			<Word>CASE</Word>
+			<Word>WHEN</Word>
+			<Word>THEN</Word>
+			<Word>ELSE</Word>
+			<Word>END</Word>
+			<Word>BEGIN</Word>
+			<Word>COMMIT</Word>
+			<Word>ROLLBACK</Word>
+			<Word>SAVEPOINT</Word>
+			<Word>RELEASE</Word>
+			<Word>TRANSACTION</Word>
+			<Word>WORK</Word>
+			<Word>START</Word>
+			<Word>ISOLATION</Word>
+			<Word>COMMITTED</Word>
+			<Word>UNCOMMITTED</Word>
+			<Word>REPEATABLE</Word>
+			<Word>SERIALIZABLE</Word>
+			<Word>LOCK</Word>
+			<Word>UNLOCK</Word>
+			<Word>SHARE</Word>
+			<Word>NOWAIT</Word>
+			<Word>SKIP</Word>
+			<Word>LOCKED</Word>
+			<Word>GRANT</Word>
+			<Word>REVOKE</Word>
+			<Word>PRIVILEGES</Word>
+			<Word>USAGE</Word>
+			<Word>USER</Word>
+			<Word>IDENTIFIED</Word>
+			<Word>OWNER</Word>
+			<Word>OWNED</Word>
+			<Word>TO</Word>
+			<Word>WITH</Word>
+			<Word>WITHOUT</Word>
+			<Word>RECURSIVE</Word>
+			<Word>RETURNING</Word>
+			<Word>IF</Word>
+			<Word>REPLACE</Word>
+			<Word>IGNORE</Word>
+			<Word>DUPLICATE</Word>
+			<Word>CONFLICT</Word>
+			<Word>DO</Word>
+			<Word>NOTHING</Word>
+			<Word>NO</Word>
+			<Word>ACTION</Word>
+			<Word>CASCADE</Word>
+			<Word>RESTRICT</Word>
+			<Word>TRIGGER</Word>
+			<Word>BEFORE</Word>
+			<Word>AFTER</Word>
+			<Word>INSTEAD</Word>
+			<Word>OF</Word>
+			<Word>FOR</Word>
+			<Word>EACH</Word>
+			<Word>STATEMENT</Word>
+			<Word>NEW</Word>
+			<Word>OLD</Word>
+			<Word>FUNCTION</Word>
+			<Word>PROCEDURE</Word>
+			<Word>RETURNS</Word>
+			<Word>RETURN</Word>
+			<Word>SETOF</Word>
+			<Word>LANGUAGE</Word>
+			<Word>IMMUTABLE</Word>
+			<Word>STABLE</Word>
+			<Word>VOLATILE</Word>
+			<Word>STRICT</Word>
+			<Word>SECURITY</Word>
+			<Word>DEFINER</Word>
+			<Word>INVOKER</Word>
+			<Word>DECLARE</Word>
+			<Word>OUT</Word>
+			<Word>INOUT</Word>
+			<Word>LOOP</Word>
+			<Word>WHILE</Word>
+			<Word>EXIT</Word>
+			<Word>CONTINUE</Word>
+			<Word>ELSIF</Word>
+			<Word>ELSEIF</Word>
+			<Word>RAISE</Word>
+			<Word>NOTICE</Word>
+			<Word>EXCEPTION</Word>
+			<Word>PERFORM</Word>
+			<Word>CALL</Word>
+			<Word>EXECUTE</Word>
+			<Word>PREPARE</Word>
+			<Word>DEALLOCATE</Word>
+			<Word>EXPLAIN</Word>
+			<Word>ANALYZE</Word>
+			<Word>ANALYSE</Word>
+			<Word>VACUUM</Word>
+			<Word>REINDEX</Word>
+			<Word>TRUNCATE</Word>
+			<Word>COPY</Word>
+			<Word>STDIN</Word>
+			<Word>STDOUT</Word>
+			<Word>AUTO_INCREMENT</Word>
+			<Word>AUTOINCREMENT</Word>
+			<Word>UNSIGNED</Word>
+			<Word>ZEROFILL</Word>
+			<Word>ENGINE</Word>
+			<Word>CHARSET</Word>
+			<Word>COLLATE</Word>
+			<Word>NAMES</Word>
+			<Word>COMMENT</Word>
+			<Word>ENABLE</Word>
+			<Word>DISABLE</Word>
+			<Word>INCREMENT</Word>
+			<Word>MINVALUE</Word>
+			<Word>MAXVALUE</Word>
+			<Word>CACHE</Word>
+			<Word>CYCLE</Word>
+			<Word>ASC</Word>
+			<Word>DESC</Word>
+			<Word>OVER</Word>
+			<Word>PARTITION</Word>
+			<Word>WINDOW</Word>
+			<Word>RANGE</Word>
+			<Word>UNBOUNDED</Word>
+			<Word>PRECEDING</Word>
+			<Word>FOLLOWING</Word>
+			<Word>CURRENT</Word>
+			<Word>FILTER</Word>
+			<Word>WITHIN</Word>
+			<Word>AT</Word>
+			<Word>ZONE</Word>
+			<Word>LOCAL</Word>
+			<Word>GLOBAL</Word>
+			<Word>USE</Word>
+			<Word>SHOW</Word>
+			<Word>DESCRIBE</Word>
+			<Word>PRAGMA</Word>
+			<Word>ROWID</Word>
+			<Word>ATTACH</Word>
+			<Word>DETACH</Word>
+			<Word>LISTEN</Word>
+			<Word>NOTIFY</Word>
+			<Word>FLUSH</Word>
+		</Keywords>
+
+		<!-- name after CREATE FUNCTION / PROCEDURE, also with a space before ( -->
+		<Rule color="Function">(?&lt;=\b(?:FUNCTION|PROCEDURE)\s+)(?>(?:\w+\.)?\w+)</Rule>
+		<!--
+		  any other name( is a call, except a table or index name: REFERENCES users(id), INSERT INTO t(a, b),
+		  CREATE TABLE t(...), ON t(col), KEY k(col), USING btree(col)
+		-->
+		<Rule color="Function">
+			\b(?>[A-Za-z_]\w*)(?=\()
+			(?&lt;!\b(?:REFERENCES|INTO|TABLE|EXISTS|INDEX|VIEW|ON|KEY|USING|CONSTRAINT|ONLY)\s+(?:\w+\.)?\w+)
+		</Rule>
+
+		<!-- parameters and variables: $1  :name  @var  @@session.var  ? -->
+		<Rule color="Variable">\$\d+</Rule>
+		<Rule color="Variable">(?&lt;![:\w]):[A-Za-z_]\w*</Rule>
+		<Rule color="Variable">@@?[A-Za-z_][\w.$]*</Rule>
+		<Rule color="Variable">\?</Rule>
+
+		<Rule color="Number">
+			\b0x[0-9a-f]+\b
+			| \b\d+(?:\.\d+)?(?:e[+-]?\d+)?\b
+		</Rule>
+
+		<Rule color="Punctuation">::|[;,()=&lt;&gt;!+*/%|&amp;^~.\[\]-]</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<Import ruleSet="Code" />
+	</RuleSet>
+</SyntaxDefinition>

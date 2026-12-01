@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Server logs: syslog / journalctl, nginx and apache access/error logs, application logs, Python and Java tracebacks.
+  Colors are placeholders: the app repaints every color by name from the user's color scheme.
+  Logs can be huge with very long lines, so every rule is a cheap, anchored, non-nesting regex.
+  Element content is compiled with IgnorePatternWhitespace (escape # and spaces there).
+-->
+<SyntaxDefinition name="Log" extensions=".log;.out" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#808080" />
+	<Color name="String" foreground="#A31515" />
+	<Color name="Keyword" foreground="#0000FF" />
+	<Color name="Number" foreground="#098658" />
+	<Color name="Constant" foreground="#0451A5" />
+	<Color name="Function" foreground="#795E26" />
+	<Color name="Attribute" foreground="#E50000" />
+	<Color name="Bad" foreground="#CD3131" fontWeight="bold" />
+	<Color name="Warn" foreground="#B8860B" fontWeight="bold" />
+
+	<RuleSet name="InString">
+		<!-- the request line of access logs: "GET /index.html HTTP/1.1" -->
+		<Rule color="Keyword">\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT)\b</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<!--
+		  Backslash escapes are handled by the end regex (a quote not preceded by an odd number of backslashes)
+		  instead of a nested escape span: a nested span's begin is searched to the end of the line for every
+		  string, which is quadratic on long JSON lines with many strings.
+		  The quote comes first and the look-behind (the backslashes in front of it) runs only at a quote: with
+		  the look-behind first it ran at every character and went back over the whole run of backslashes there,
+		  quadratic on a long run of backslashes.
+		-->
+		<Span color="String" ruleSet="InString">
+			<Begin>"</Begin>
+			<End>"(?&lt;=(?&lt;!\\)(?:\\\\)*")</End>
+		</Span>
+
+		<!-- journalctl marker lines: two dashes, a space, text, two dashes (Boot 1a2b..., No entries) -->
+		<Span color="Comment">
+			<Begin>^--[ ](?=.*--\s*$)</Begin>
+		</Span>
+
+		<!-- glog / klog line prefixes: E1130 12:34:56.789012 ... (end="" colors only the prefix) -->
+		<Span color="Bad" end=""><Begin>^[EF]\d{4}(?=[ ]\d\d:\d\d)</Begin></Span>
+		<Span color="Warn" end=""><Begin>^W\d{4}(?=[ ]\d\d:\d\d)</Begin></Span>
+		<Span color="Keyword" end=""><Begin>^I\d{4}(?=[ ]\d\d:\d\d)</Begin></Span>
+
+		<!-- Timestamps. Listed before plain numbers: at the same start position the earlier rule wins. -->
+		<!-- 2026-11-30T12:34:56.789Z  2026-11-30 12:34:56,789 +08:00  2026/11/30 12:34:56 -->
+		<Rule color="Number">
+			\b\d{4}[-/]\d\d[-/]\d\d
+			(?:[T\s]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:\s?(?:Z|[+-]\d\d:?\d\d))?)?
+			\b
+		</Rule>
+		<!-- apache / nginx access log: 30/Nov/2026:12:34:56 +0000 -->
+		<Rule color="Number">
+			\b\d\d/(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)/\d{4}
+			(?::\d\d:\d\d:\d\d)?(?:\s[+-]\d{4})?
+		</Rule>
+		<!-- syslog "Nov 30 12:34:56", ctime "Mon Nov 30 12:34:56.123456 2026" -->
+		<Rule color="Number">
+			\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\s)?
+			(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s{1,2}\d{1,2},?\s(?:\d{4}\s)?
+			\d\d:\d\d:\d\d(?:\.\d+)?(?:\s\d{4})?\b
+		</Rule>
+		<!-- time alone: 12:34:56 12:34:56.789 -->
+		<Rule color="Number">\b\d\d:\d\d:\d\d(?:[.,]\d+)?\b</Rule>
+
+		<!-- IPv4, then IPv6 (full form with 6-8 groups, which also covers MAC addresses, or with ::) -->
+		<Rule color="Constant">\b\d{1,3}(?:\.\d{1,3}){3}\b(?!\.\d)</Rule>
+		<Rule color="Constant">
+			(?&lt;![\w:.])
+			(?: (?:[0-9a-fA-F]{1,4}:){5,7}[0-9a-fA-F]{1,4}
+			  | (?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?::(?:[0-9a-fA-F]{1,4}(?::[0-9a-fA-F]{1,4}){0,6})?
+			)
+			(?![\w:.])
+		</Rule>
+
+		<Rule color="Number">\b0[xX][0-9a-fA-F]+\b</Rule>
+
+		<!-- key=value keys (before the level words, so error=0 is a key) -->
+		<Rule color="Attribute">(?&lt;![\w.-])(?>[A-Za-z_][\w.-]*)(?==)</Rule>
+
+		<!-- levels, whole words, any case -->
+		<Rule color="Bad">\b(?i:error|err|fatal|critical|crit|emerg|emergency|alert|panic|severe|failure|failed|fail|traceback)\b</Rule>
+		<!-- exception classes: ValueError, java.lang.NullPointerException, Exception -->
+		<Rule color="Bad">\b(?:[A-Z][A-Za-z0-9_]*)?(?:Error|Exception)\b</Rule>
+		<Rule color="Warn">\b(?i:warning|warn)\b</Rule>
+		<Rule color="Keyword">\b(?i:info|notice)\b</Rule>
+		<Rule color="Comment">\b(?i:debug|trace|verbose)\b</Rule>
+
+		<!-- process tags: sshd[1234]: systemd[1]: CRON[5678]: kernel: -->
+		<Rule color="Function">(?&lt;![\w.@/-])(?>[A-Za-z_][\w.@/-]*)\[\d+\]</Rule>
+		<Rule color="Function">\bkernel(?=:)</Rule>
+
+		<Rule color="Keyword">\b(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|CONNECT)\b</Rule>
+
+		<Rule color="Constant">(?&lt;![/.])\b(?:true|false|null|None|True|False|nil)\b(?![/.])</Rule>
+
+		<!-- plain numbers, with common units: 200 0.5 12ms 3s 512MB 1.5GiB -->
+		<Rule color="Number">\b\d+(?:\.\d+)?(?:ms|us|ns|[smh]|[KMGT]i?B|[kKMGT])?\b</Rule>
+	</RuleSet>
+</SyntaxDefinition>

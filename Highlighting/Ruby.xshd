@@ -1,0 +1,346 @@
+<?xml version="1.0"?>
+<!-- Ruby. Colors are placeholders: the app repaints every named color from the user's color scheme.
+     Regexes in <Begin>/<End>/<Rule> elements are written with IgnorePatternWhitespace: "#" and spaces must be escaped. -->
+<SyntaxDefinition name="Ruby" extensions=".rb;.rake;.gemspec;.ru;.rbw;.jbuilder;.thor;.podspec" xmlns="http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008">
+	<Color name="Comment" foreground="#008000" exampleText="# comment" />
+	<Color name="String" foreground="#A31515" exampleText="name = &quot;Hello, #{user}&quot;" />
+	<Color name="Keyword" foreground="#AF00DB" exampleText="def foo; end" />
+	<Color name="Number" foreground="#098658" exampleText="x = 1_000.5" />
+	<Color name="Constant" foreground="#0000FF" exampleText="x = nil" />
+	<Color name="Type" foreground="#267F99" exampleText="class User &lt; ApplicationRecord" />
+	<Color name="Function" foreground="#795E26" exampleText="def full_name" />
+	<Color name="Variable" foreground="#001080" exampleText="@name = $stdin" />
+	<Color name="Attribute" foreground="#0451A5" exampleText="has_many :posts, dependent: :destroy" />
+	<Color name="Punctuation" foreground="#4B5563" exampleText="a[i] = (b + c)" />
+	<Color name="Preprocessor" foreground="#A0570D" exampleText="# frozen_string_literal: true" />
+	<!-- code inside "#{...}": plain text color, not string color -->
+	<Color name="Text" foreground="#1E2330" exampleText="&quot;#{name}&quot;" />
+
+	<!-- How one-line strings are written here (speed on very long lines):
+	     AvalonEdit re-searches a span's end after every nested span (each escape, each #{}), and the end of a
+	     plain one-line span is wrapped as "($|end)", which cannot be searched quickly: a long line full of
+	     escapes became quadratic. So strings are multiline="true" with an end anchored at the current position:
+	     \G [^ quote \ #]* (?: quote | $ ). It still always ends on the same line (at $), and every character
+	     it stops at (\ and #, and an opening bracket in nesting literals) starts a nested span below, so it can
+	     never run past the line. -->
+
+	<!-- "..." `...` heredoc bodies, %Q() and regex bodies: escapes, #{...} and #@ivar interpolation -->
+	<RuleSet name="DoubleQuoted">
+		<!-- (the span's own color is the one of #{ and }: everything between them is colored by the spans inside) -->
+		<Span color="Punctuation" ruleSet="Interpolation" multiline="true">
+			<Begin>\#\{</Begin>
+			<End>\G(?:\}|$)</End>
+		</Span>
+		<!-- (the last alternative never wins: #{ above starts at the same place and comes first; it only stops the
+		     search for this span at the next #{, instead of at the end of the line, each time a string is entered) -->
+		<Span color="Variable" end="">
+			<Begin>\#(?:@@?[A-Za-z_]\w*|\$(?:[A-Za-z_]\w*|[0-9]+|[!@&amp;~])|(?=\{))</Begin>
+		</Span>
+		<!-- an escape (\ and the next character), and any other "#" (a one-character span, so a string end that stops
+		     at "#" always has a span to continue with): one span for both, one search less each time a string or a
+		     nested bracket of a %-literal is entered -->
+		<Span color="String" begin="\\.?|\#" end="" />
+	</RuleSet>
+
+	<RuleSet name="SingleQuoted">
+		<Span color="String" begin="\\" end="." />
+	</RuleSet>
+
+	<!-- code inside #{...}; nested { } (blocks, hashes) must not end the interpolation.
+	     Deliberately few spans (strings only, the rest are rules): every #{ re-searches each span of this
+	     rule set to the end of the line, so the full Code set here made long lines quadratic.
+	     The } (or the end of the line) ends it only right at the current position (\G): a plain one-line end
+	     "($|})" was searched again character by character after every nested string or { }, quadratic on
+	     long lines. So the code between them is one span each (InterpCode, the last span here: it starts
+	     wherever no other span starts, and its own end is searched once), and the rules apply inside it,
+	     over exactly the same stretch of text as before. The { } spans have the Punctuation color themselves
+	     (so it shows on #{ { and } only) instead of begin/end colors: an end color makes an empty section at
+	     the end of the line for every level left open there, and AvalonEdit removes each with a linear search
+	     (quadratic for deep nesting). -->
+	<RuleSet name="Interpolation">
+		<Span color="Punctuation" ruleSet="Interpolation" multiline="true">
+			<Begin>\{</Begin>
+			<End>\G(?:\}|$)</End>
+		</Span>
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true">
+			<Begin>"</Begin>
+			<End>\G[^"\\\#]*(?:"|$)</End>
+		</Span>
+		<Span color="String" ruleSet="SingleQuoted" multiline="true">
+			<Begin>'</Begin>
+			<End>\G[^'\\]*(?:'|$)</End>
+		</Span>
+		<Span color="Text" ruleSet="InterpCode">
+			<Begin>\G(?=[^}])</Begin>
+			<End>(?=[{}"'])</End>
+		</Span>
+	</RuleSet>
+
+	<RuleSet name="InterpCode">
+		<Rule color="Variable">@@?[A-Za-z_]\w*|\$(?:[A-Za-z_]\w*|[0-9]+|[!@&amp;~])</Rule>
+		<Import ruleSet="CodeRules" />
+	</RuleSet>
+
+	<!-- body of a heredoc; the rest of the opening line (", bar)" or ".squish") is still code
+	     (Inline: no heredoc spans there, so a second heredoc on that line gets only its operator colored) -->
+	<RuleSet name="HeredocBody">
+		<Span color="Text" ruleSet="Inline">
+			<Begin>\G(?&lt;=.)(?=.)</Begin>
+		</Span>
+		<Import ruleSet="DoubleQuoted" />
+	</RuleSet>
+
+	<!-- /regex/ body: a character class may contain "/" -->
+	<RuleSet name="RegexBody">
+		<Span color="String" ruleSet="SingleQuoted" multiline="true">
+			<Begin>\[</Begin>
+			<End>\G[^\]\\]*(?:\]|$)</End>
+		</Span>
+		<Import ruleSet="DoubleQuoted" />
+	</RuleSet>
+
+	<!-- %-literal bodies: the delimiter may nest, %w(a (b) c) -->
+	<RuleSet name="ParenBody">
+		<Span color="String" ruleSet="ParenBody" multiline="true">
+			<Begin>\(</Begin>
+			<End>\G[^()\\\#]*(?:\)|$)</End>
+		</Span>
+		<Import ruleSet="DoubleQuoted" />
+	</RuleSet>
+	<RuleSet name="BracketBody">
+		<Span color="String" ruleSet="BracketBody" multiline="true">
+			<Begin>\[</Begin>
+			<End>\G[^\[\]\\\#]*(?:\]|$)</End>
+		</Span>
+		<Import ruleSet="DoubleQuoted" />
+	</RuleSet>
+	<RuleSet name="BraceBody">
+		<Span color="String" ruleSet="BraceBody" multiline="true">
+			<Begin>\{</Begin>
+			<End>\G[^{}\\\#]*(?:\}|$)</End>
+		</Span>
+		<Import ruleSet="DoubleQuoted" />
+	</RuleSet>
+	<RuleSet name="AngleBody">
+		<Span color="String" ruleSet="AngleBody" multiline="true">
+			<Begin>&lt;</Begin>
+			<End>\G[^&lt;&gt;\\\#]*(?:&gt;|$)</End>
+		</Span>
+		<Import ruleSet="DoubleQuoted" />
+	</RuleSet>
+
+	<!-- method name after def: def self.find_by!(...), def name=(v), def ==(other), def [](key) -->
+	<RuleSet name="DefName">
+		<Keywords color="Constant">
+			<Word>self</Word>
+		</Keywords>
+		<Rule color="Punctuation">\.</Rule>
+	</RuleSet>
+
+	<!-- right after the &lt;&lt; of a heredoc with a common terminator: which one -->
+	<RuleSet name="HeredocTag">
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)EOS\k'q'(?!\w)</Begin><End>^\s*EOS\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)EOF\k'q'(?!\w)</Begin><End>^\s*EOF\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)EOT\k'q'(?!\w)</Begin><End>^\s*EOT\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)EOM\k'q'(?!\w)</Begin><End>^\s*EOM\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)EOL\k'q'(?!\w)</Begin><End>^\s*EOL\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)SQL\k'q'(?!\w)</Begin><End>^\s*SQL\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)HEREDOC\k'q'(?!\w)</Begin><End>^\s*HEREDOC\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)TEXT\k'q'(?!\w)</Begin><End>^\s*TEXT\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)DESC\k'q'(?!\w)</Begin><End>^\s*DESC\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)MSG\k'q'(?!\w)</Begin><End>^\s*MSG\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)MESSAGE\k'q'(?!\w)</Begin><End>^\s*MESSAGE\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)HTML\k'q'(?!\w)</Begin><End>^\s*HTML\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)XML\k'q'(?!\w)</Begin><End>^\s*XML\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)JSON\k'q'(?!\w)</Begin><End>^\s*JSON\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)YAML\k'q'(?!\w)</Begin><End>^\s*YAML\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)RUBY\k'q'(?!\w)</Begin><End>^\s*RUBY\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)BASH\k'q'(?!\w)</Begin><End>^\s*BASH\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)SH\k'q'(?!\w)</Begin><End>^\s*SH\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)SHELL\k'q'(?!\w)</Begin><End>^\s*SHELL\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)JS\k'q'(?!\w)</Begin><End>^\s*JS\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)CSS\k'q'(?!\w)</Begin><End>^\s*CSS\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)ERB\k'q'(?!\w)</Begin><End>^\s*ERB\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)MD\k'q'(?!\w)</Begin><End>^\s*MD\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)MARKDOWN\k'q'(?!\w)</Begin><End>^\s*MARKDOWN\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)USAGE\k'q'(?!\w)</Begin><End>^\s*USAGE\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)HELP\k'q'(?!\w)</Begin><End>^\s*HELP\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)BANNER\k'q'(?!\w)</Begin><End>^\s*BANNER\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)END\k'q'(?!\w)</Begin><End>^\s*END\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)DOC\k'q'(?!\w)</Begin><End>^\s*DOC\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)CODE\k'q'(?!\w)</Begin><End>^\s*CODE\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)TEMPLATE\k'q'(?!\w)</Begin><End>^\s*TEMPLATE\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)GRAPHQL\k'q'(?!\w)</Begin><End>^\s*GRAPHQL\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)SCRIPT\k'q'(?!\w)</Begin><End>^\s*SCRIPT\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)CMD\k'q'(?!\w)</Begin><End>^\s*CMD\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)DATA\k'q'(?!\w)</Begin><End>^\s*DATA\s*$</End></Span>
+		<Span color="String" multiline="true" ruleSet="HeredocBody"><Begin>\G[~-]?(?'q'["'`]?)PATCH\k'q'(?!\w)</Begin><End>^\s*PATCH\s*$</End></Span>
+	</RuleSet>
+
+	<RuleSet name="Code">
+		<!-- =begin ... =end at the start of a line -->
+		<Span color="Comment" multiline="true">
+			<Begin>^=begin(?![^\s])</Begin>
+			<End>^=end(?![^\s]).*</End>
+		</Span>
+		<!-- everything after __END__ is data -->
+		<Span color="Comment" multiline="true">
+			<Begin color="Keyword">^__END__$</Begin>
+			<End>(?!)</End>
+		</Span>
+		<!-- shebang and magic comments -->
+		<Span color="Preprocessor">
+			<Begin>^\#!</Begin>
+		</Span>
+		<Span color="Preprocessor">
+			<Begin>^\#\s*(?:-\*-\s*)?(?:frozen_string_literal|(?:en)?coding|warn_indent|shareable_constant_value|typed)\s*:</Begin>
+		</Span>
+
+		<!-- heredocs with a common terminator: the body is a string until the terminator line -->
+		<!-- the << of one of the heredocs below (the look-ahead is exactly the union of their tags), then HeredocTag
+		     takes the tag: one search here instead of 36 (on a line full of << each one tried every <<) -->
+		<Span ruleSet="HeredocTag" multiline="true" end="">
+			<Begin>&lt;&lt;(?=[~-]?(?'q'["'`]?)(?:EOS|EOF|EOT|EOM|EOL|SQL|HEREDOC|TEXT|DESC|MSG|MESSAGE|HTML|XML|JSON|YAML|RUBY|BASH|SH|SHELL|JS|CSS|ERB|MD|MARKDOWN|USAGE|HELP|BANNER|END|DOC|CODE|TEMPLATE|GRAPHQL|SCRIPT|CMD|DATA|PATCH)\k'q'(?!\w))</Begin>
+		</Span>
+
+		<Import ruleSet="Inline" />
+	</RuleSet>
+
+	<!-- everything that can appear in the middle of a line -->
+	<RuleSet name="Inline">
+		<Span color="Comment">
+			<Begin>\#</Begin>
+		</Span>
+		<!-- any other heredoc: only the operator is colored, the body stays code -->
+		<Span color="String" end="">
+			<Begin>&lt;&lt;(?:[~-](?:[A-Za-z_]\w*|(?'q'["'`])[^"'`]+\k'q')|[A-Z_][A-Z0-9_]*\b|(?'r'["'`])[A-Z_][A-Z0-9_]*\k'r')</Begin>
+		</Span>
+
+		<!-- def name -->
+		<Span color="Function" ruleSet="DefName">
+			<Begin color="Keyword">\bdef(?&lt;![.:@$]def)\s+</Begin>
+			<End>(?=[\s(;])</End>
+		</Span>
+
+		<!-- @ivar @@cvar $global $0 $! $" ... -->
+		<Span color="Variable" end="">
+			<Begin>@(?&lt;!(?&lt;![:\w]):@)@?[A-Za-z_]\w*|\$(?&lt;!(?&lt;![:\w]):\$)(?:[A-Za-z_]\w*|[0-9]+|-[0-9A-Za-z_]|[!@&amp;`'+~=/\\,;.&lt;&gt;*$?:"])</Begin>
+		</Span>
+		<!-- character literal: ?a ?\n ?" -->
+		<Span color="String" end="">
+			<Begin>\?(?&lt;![\w)\]}?$@]\?)(?:\\(?:[MC]-)*\S\w*|[^\s\\](?!\w))</Begin>
+		</Span>
+
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true">
+			<Begin>"</Begin>
+			<End>\G[^"\\\#]*(?:"|$)</End>
+		</Span>
+		<Span color="String" ruleSet="SingleQuoted" multiline="true">
+			<Begin>'</Begin>
+			<End>\G[^'\\]*(?:'|$)</End>
+		</Span>
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true">
+			<Begin>`</Begin>
+			<End>\G[^`\\\#]*(?:`|$)</End>
+		</Span>
+
+		<!-- %() %q() %Q[] %w[] %x() and %i[] %s() (symbols); one line -->
+		<Span color="String" ruleSet="ParenBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[qQwWx]?\(</Begin><End>\G[^()\\\#]*(?:\)|$)</End></Span>
+		<Span color="String" ruleSet="BracketBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[qQwWx]?\[</Begin><End>\G[^\[\]\\\#]*(?:\]|$)</End></Span>
+		<Span color="String" ruleSet="BraceBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[qQwWx]?\{</Begin><End>\G[^{}\\\#]*(?:\}|$)</End></Span>
+		<Span color="String" ruleSet="AngleBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[qQwWx]?&lt;</Begin><End>\G[^&lt;&gt;\\\#]*(?:&gt;|$)</End></Span>
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[qQwWx]\|</Begin><End>\G[^|\\\#]*(?:\||$)</End></Span>
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[qQwWx]!</Begin><End>\G[^!\\\#]*(?:!|$)</End></Span>
+		<Span color="Attribute" ruleSet="ParenBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[iIs]\(</Begin><End>\G[^()\\\#]*(?:\)|$)</End></Span>
+		<Span color="Attribute" ruleSet="BracketBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[iIs]\[</Begin><End>\G[^\[\]\\\#]*(?:\]|$)</End></Span>
+		<Span color="Attribute" ruleSet="BraceBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[iIs]\{</Begin><End>\G[^{}\\\#]*(?:\}|$)</End></Span>
+		<Span color="Attribute" ruleSet="AngleBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[iIs]&lt;</Begin><End>\G[^&lt;&gt;\\\#]*(?:&gt;|$)</End></Span>
+		<Span color="Attribute" ruleSet="DoubleQuoted" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)[iIs]\|</Begin><End>\G[^|\\\#]*(?:\||$)</End></Span>
+		<!-- %r{regex} -->
+		<Span color="String" ruleSet="BraceBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)r\{</Begin><End>\G[^{}\\\#]*(?:\}[imxounse]*|$)</End></Span>
+		<Span color="String" ruleSet="ParenBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)r\(</Begin><End>\G[^()\\\#]*(?:\)[imxounse]*|$)</End></Span>
+		<Span color="String" ruleSet="BracketBody" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)r\[</Begin><End>\G[^\[\]\\\#]*(?:\][imxounse]*|$)</End></Span>
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)r\|</Begin><End>\G[^|\\\#]*(?:\|[imxounse]*|$)</End></Span>
+		<Span color="String" ruleSet="DoubleQuoted" multiline="true"><Begin>%(?&lt;![\w)\]}"']%)r!</Begin><End>\G[^!\\\#]*(?:![imxounse]*|$)</End></Span>
+
+		<!-- /regex/ only where a value is expected: after = ( , [ { | &amp; ! ~ ? : ; => when if ... and at line start -->
+		<Span color="String" ruleSet="RegexBody" multiline="true">
+			<!-- "/" first, so the lookbehind only runs at slashes -->
+			<Begin>
+				/
+				(?&lt;=
+					(?: ^ | [=(,\[{|&amp;!~?:;&gt;]
+					| \b(?:when|if|elsif|unless|while|until|and|or|not|return|then|in|split|scan|match|sub|gsub|grep|index|slice|start_with\?|end_with\?)[!?]?
+					) \s* /
+				)
+				(?![\s=*/])
+			</Begin>
+			<End>\G[^/\\\#\[]*(?:/[imxounse]*|$)</End>
+		</Span>
+
+		<Import ruleSet="CodeRules" />
+	</RuleSet>
+
+	<!-- the word-level rules of Code, shared with #{...} -->
+	<RuleSet name="CodeRules">
+		<Rule color="Keyword">
+			(?&lt;![.@$:]) \bdefined\?
+			| \b__(?:FILE|LINE|method|dir|ENCODING|callee)__\b
+		</Rule>
+		<!-- hash key / keyword argument: name: value (not Foo::Bar) -->
+		<Rule color="Attribute">
+			\b[A-Za-z_]\w*[?!]?:(?!:)
+		</Rule>
+		<!-- symbols: :name :name? :name= :@ivar :[] :<=> :+ -->
+		<Rule color="Attribute">
+			(?&lt;![:\w]) :
+			(?: [A-Za-z_]\w*(?:[?!]|=(?![=&gt;~]))?
+			| @@?[A-Za-z_]\w*
+			| \$\w+
+			| \[\]=? | &lt;=&gt; | ===? | =~ | \*\* | &lt;&lt; | [-+*/%!~&lt;&gt;]
+			)
+		</Rule>
+		<!-- keywords, but not obj.class, x.then, arr.include?(v), end: -->
+		<Rule color="Keyword">
+			(?&lt;![.@$:]) \b
+			(?: alias|and|begin|BEGIN|break|case|class|def|do|else|elsif|end|END|ensure|for|if|in|module|next|not|or
+			| redo|rescue|retry|return|super|then|undef|unless|until|when|while|yield
+			| require_relative|require|include|extend|prepend|attr_reader|attr_writer|attr_accessor
+			| private_constant|private|protected|public|module_function|raise|fail|loop|lambda|proc
+			) \b (?![?!])
+		</Rule>
+		<Rule color="Constant">
+			(?&lt;![.@$:]) \b(?:true|false|nil|self)\b (?![?!])
+		</Rule>
+		<!-- common Kernel methods -->
+		<Rule color="Function">
+			(?&lt;![.@$:]) \b
+			(?: puts|print|printf|sprintf|pp|gets|warn|sleep|abort|exit!?|at_exit|system|exec|spawn|fork|trap|catch|throw|binding|block_given\?)
+			(?![\w?!])
+		</Rule>
+		<!-- constants, class and module names -->
+		<Rule color="Type">
+			\b[A-Z][A-Za-z0-9_]*
+		</Rule>
+		<!-- call with parentheses: where(...), valid?(...), save!(...) -->
+		<Rule color="Function">
+			(?&lt;![@$]) \b[A-Za-z_]\w*[?!]?(?=\()
+		</Rule>
+		<Rule color="Number">
+			\b
+			(?: 0[xX][0-9a-fA-F_]+
+			| 0[bB][01_]+
+			| 0[oO][0-7_]+
+			| [0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?
+			)
+			(?:ri|r|i)?\b
+		</Rule>
+		<Rule color="Punctuation">
+			:: | :(?=\s|$) | (?&lt;!\w)[?!] | [-+*/%=&lt;&gt;&amp;|^~,;.()\[\]{}]+
+		</Rule>
+	</RuleSet>
+
+	<RuleSet>
+		<Import ruleSet="Code" />
+	</RuleSet>
+</SyntaxDefinition>

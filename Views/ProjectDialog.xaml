@@ -1,0 +1,47 @@
+<Window x:Class="Workpanel.Views.ProjectDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="新建项目" Width="470" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Background="{StaticResource BgBrush}"
+        FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
+    <StackPanel Margin="22,16,22,20">
+        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource SubBrush}" FontSize="12"
+                   Text="每个项目是一个独立的 AI 团队：一位总管带着成员干活，左边栏单独一个栏目。项目里还能再放小项目。"/>
+
+        <TextBlock Text="项目名称" Style="{StaticResource FieldLabel}"/>
+        <TextBox x:Name="NameBox" AutomationProperties.AutomationId="ProjName" TextChanged="Name_Changed" MaxLength="40"/>
+
+        <TextBlock Text="放在哪里" Style="{StaticResource FieldLabel}"/>
+        <ComboBox x:Name="ParentBox" AutomationProperties.AutomationId="ProjParent" DisplayMemberPath="Name"
+                  SelectionChanged="Parent_Changed"/>
+
+        <TextBlock Text="项目文件夹" Style="{StaticResource FieldLabel}"/>
+        <DockPanel>
+            <Button x:Name="FolderPick" DockPanel.Dock="Right" Content="选择…" Margin="6,0,0,0"
+                    AutomationProperties.AutomationId="ProjFolderPick" Click="Pick_Click"/>
+            <TextBox x:Name="FolderBox" AutomationProperties.AutomationId="ProjFolder" TextChanged="Folder_Changed"/>
+        </DockPanel>
+        <TextBlock TextWrapping="Wrap" Foreground="{StaticResource SubBrush}" FontSize="12" Margin="0,4,0,0"
+                   Text="在这个项目里新建主体时，工作目录默认填这个文件夹（还能改）。不会因此多给任何权限：能不能看文件、改文件，照旧由你逐个打开。可以留空。"/>
+
+        <TextBlock Text="谁当总管" Style="{StaticResource FieldLabel}"/>
+        <ComboBox x:Name="LeadBox" AutomationProperties.AutomationId="ProjLead" DisplayMemberPath="Name"
+                  SelectionChanged="Lead_Changed"/>
+        <TextBox x:Name="LeadNameBox" AutomationProperties.AutomationId="ProjLeadName" Margin="0,6,0,0" MaxLength="40"
+                 ToolTip="新总管的名字（不能和别的主体重名）"/>
+        <CheckBox x:Name="BringBox" AutomationProperties.AutomationId="ProjBringSubs" Margin="0,8,0,0" IsChecked="True">
+            <TextBlock x:Name="BringText" TextWrapping="Wrap" Text="它的下级一起带进项目"/>
+        </CheckBox>
+        <TextBlock x:Name="LeadNote" TextWrapping="Wrap" Foreground="{StaticResource SubBrush}" FontSize="12" Margin="0,6,0,0"/>
+
+        <TextBlock x:Name="Problem" AutomationProperties.AutomationId="ProjProblem" TextWrapping="Wrap"
+                   Foreground="{StaticResource DangerBrush}" Margin="0,12,0,0" Visibility="Collapsed"/>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+            <Button Content="取消" IsCancel="True" Margin="0,0,8,0" AutomationProperties.AutomationId="ProjCancel"/>
+            <Button x:Name="OkBtn" Content="创建" IsDefault="True" Style="{StaticResource PrimaryBtn}"
+                    AutomationProperties.AutomationId="ProjOk" Click="Ok_Click"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -1,0 +1,40 @@
+<UserControl x:Class="Workpanel.Views.CodeView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ae="http://icsharpcode.net/sharpdevelop/avalonedit">
+    <DockPanel>
+        <!-- 底下一条：语法检查的结果、光标在第几行第几列 -->
+        <Border x:Name="CheckBar" DockPanel.Dock="Bottom" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0"
+                Background="{StaticResource SoftBrush}">
+            <DockPanel Margin="10,4,10,4">
+                <TextBlock x:Name="CaretText" DockPanel.Dock="Right" FontSize="11" Margin="12,0,0,0" VerticalAlignment="Center"
+                           Foreground="{StaticResource SubBrush}" AutomationProperties.AutomationId="CodeCaret"/>
+                <TextBlock x:Name="CheckText" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="CodeCheckNote"/>
+            </DockPanel>
+        </Border>
+        <!-- 查出来的错：点一下跳到那里 -->
+        <ListBox x:Name="IssueList" DockPanel.Dock="Bottom" MaxHeight="110" Visibility="Collapsed" BorderThickness="0,1,0,0"
+                 BorderBrush="{StaticResource LineBrush}" Background="White" SelectionChanged="Issue_Selected"
+                 AutomationProperties.AutomationId="CodeIssues" AutomationProperties.Name="语法错误"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListBox.ItemContainerStyle>
+                <Style TargetType="ListBoxItem">
+                    <Setter Property="Padding" Value="10,3"/>
+                    <Setter Property="Cursor" Value="Hand"/>
+                    <Setter Property="AutomationProperties.Name" Value="{Binding}"/>
+                    <Setter Property="ToolTip" Value="点一下跳到这里"/>
+                </Style>
+            </ListBox.ItemContainerStyle>
+            <ListBox.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock TextWrapping="Wrap" FontSize="12">
+                        <Run Text="{Binding Where, Mode=OneWay}" FontWeight="SemiBold"/><Run Text="："/><Run Text="{Binding Message, Mode=OneWay}"/>
+                    </TextBlock>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+        <ae:TextEditor x:Name="Editor" FontFamily="Consolas, Microsoft YaHei UI" FontSize="13" Padding="4,4,0,0"
+                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+    </DockPanel>
+</UserControl>
