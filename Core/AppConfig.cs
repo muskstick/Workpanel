@@ -38,6 +38,8 @@ public class AppConfig
     public bool ServersSectionAdded { get; set; }
     /// <summary>「定时任务」栏目是不是已经给过了（同上）。</summary>
     public bool SchedulesSectionAdded { get; set; }
+    /// <summary>AI 团队方框是不是已经拆成了「AI 项目表」「AI 团队层级」「AI 明细」三个（升级后自动拆一次；之后用户删掉哪个都不再加回来）。</summary>
+    public bool TeamSplit { get; set; }
     /// <summary>工作台源代码所在的文件夹（「设置 → 程序」里“编译并换上”用）。空 = 从程序所在的位置往上自动找。</summary>
     public string SourceDir { get; set; } = "";
     /// <summary>定时任务：到点把一段话交给指定的主体去做。</summary>

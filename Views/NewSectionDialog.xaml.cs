@@ -16,14 +16,10 @@ public partial class NewSectionDialog : Window
         new("👥", "AI 团队", "规划 AI 主体的上下级与权限", name => Templates.Team(name)),
         new("🖥", "服务器", "服务器的用量、文件 + AI 聊天", Templates.Servers),
         new("⏰", "定时任务", "到点把任务交给 AI 主体 + AI 聊天", Templates.Schedules),
-        new("📂", "项目团队", "一个独立的 AI 团队：总管带着成员干活，还能放进别的项目", null),     // 选它时接着问项目的详细设置
+        // 项目不在这里建：在「AI 团队」的项目表里新建，不占左边栏的栏目
     };
 
     public Section Result { get; private set; }
-
-    /// <summary>用户选的是“项目团队”：主窗口接着打开新建项目的对话框（ProjectName 是这里填的名字）。</summary>
-    public bool WantsProject { get; private set; }
-    public string ProjectName { get; private set; } = "";
 
     string lastSuggested = "";
 
@@ -50,13 +46,6 @@ public partial class NewSectionDialog : Window
     {
         if (TypeList.SelectedItem is not Layout t) return;
         var name = NameBox.Text.Trim();
-        if (t.Create == null)
-        {
-            WantsProject = true;
-            ProjectName = name.Length > 0 && name != lastSuggested ? name : "";
-            DialogResult = true;
-            return;
-        }
         Result = t.Create(name.Length > 0 ? name : lastSuggested);
         DialogResult = true;
     }

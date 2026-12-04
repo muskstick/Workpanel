@@ -235,6 +235,12 @@ public static class Store
                 Config.Sections.Add(Templates.Schedules("定时任务"));
             Config.SchedulesSectionAdded = true;
         }
+        // AI 团队拆成了三个方框（项目表、层级、明细）：原来一个大方框的地方，按比例分成三块。只拆一次
+        if (!Config.TeamSplit)
+        {
+            foreach (var s in Config.Sections) Templates.SplitTeam(s);
+            Config.TeamSplit = true;
+        }
         Projects.Repair();      // 项目：清掉指向不存在的东西的编号、每个项目补一个栏目、排好左边栏（没有项目时什么都不做）
 
         RefreshDefault();

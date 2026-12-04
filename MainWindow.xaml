@@ -5,21 +5,6 @@
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource BgBrush}"
         FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
-    <Window.Resources>
-        <!-- 在左侧栏的栏目上点右键弹出的菜单 -->
-        <!-- Tag="project"：只在项目的栏目上显示；Tag="plain"：只在普通栏目上显示 -->
-        <ContextMenu x:Key="SectionMenu" Opened="SectionMenu_Opened">
-            <MenuItem Header="重命名" Click="MenuRename_Click"/>
-            <MenuItem Header="上移" Click="MenuUp_Click"/>
-            <MenuItem Header="下移" Click="MenuDown_Click"/>
-            <Separator Tag="project"/>
-            <MenuItem Header="新建小项目…" Tag="project" Click="MenuNewSub_Click"/>
-            <MenuItem Header="挪到…" Tag="project-move"/>
-            <MenuItem Header="删除项目…" Tag="project" Click="MenuDeleteProject_Click"/>
-            <Separator Tag="plain"/>
-            <MenuItem Header="删除栏目" Tag="plain" Click="MenuDelete_Click"/>
-        </ContextMenu>
-    </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
             <ColumnDefinition x:Name="SideColumn" Width="224" MinWidth="150" MaxWidth="420"/>
@@ -51,13 +36,14 @@
                 <ListBox x:Name="Nav" Background="Transparent" BorderThickness="0"
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                          ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                         SelectionChanged="Nav_SelectionChanged">
+                         SelectionChanged="Nav_SelectionChanged" KeyDown="Nav_KeyDown">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
                             <Setter Property="Foreground" Value="#C7CCD8"/>
                             <Setter Property="Cursor" Value="Hand"/>
-                            <Setter Property="ContextMenu" Value="{StaticResource SectionMenu}"/>
-                            <Setter Property="ToolTip" Value="右键可以重命名、调整顺序或删除"/>
+                            <!-- 右键菜单每次打开时按这个栏目现做一份（项目和普通栏目的菜单项不一样） -->
+                            <EventSetter Event="ContextMenuOpening" Handler="NavItem_ContextMenuOpening"/>
+                            <Setter Property="ToolTip" Value="右键可以重命名、调整顺序或删除；选中后按 Delete 键也能删除"/>
                             <Setter Property="Template">
                                 <Setter.Value>
                                     <ControlTemplate TargetType="ListBoxItem">
@@ -82,8 +68,6 @@
                     <ListBox.ItemTemplate>
                         <DataTemplate>
                             <DockPanel>
-                                <!-- 小项目缩进在大项目下面 -->
-                                <Border Width="{Binding IndentWidth}"/>
                                 <TextBlock Text="{Binding Icon}" Width="24" FontFamily="Segoe UI Emoji"/>
                                 <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
                             </DockPanel>

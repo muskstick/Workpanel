@@ -4,35 +4,31 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using ShapePath = System.Windows.Shapes.Path;     // 项目全局引用了 System.IO，直接写 Path 会有歧义
 
 namespace Workpanel.Views;
 
 /// <summary>
 /// AI 团队层级：每个主体是一个方框，连线表示上下级。
-/// 拖方框 = 移动位置；从方框下方的圆点拖到另一个方框 = 把它设为下级；双击连线 = 断开。
-/// 右侧面板设置选中主体的职责、上级和各项权限。
+/// 拖方框 = 移动位置；从方框下方的圆点拖到另一个方框 = 把它设为下级；双击连线 = 断开；右键方框 = 归类、转移、添加、删除等。
+/// 点一个方框就选中它，同一个栏目里的「AI 明细」方框显示它的设置（见 OrgFocus）。
 /// </summary>
 public partial class OrgView : UserControl
 {
     const double NodeW = Org.NodeW, NodeH = Org.NodeH, Dot = 16;
 
-    record ParentChoice(string Id, string Name) { public override string ToString() => Name; }     // 读屏软件读到的是名字
-    record TeamChoice(string Id, string Name) { public override string ToString() => Name; }
-
-    static Section lastTop;     // 最近看过的最上层团队栏目：从项目里“回到最上层的团队”时回到这里
+    record TeamChoice(string Id, string Name) { public override string ToString() => Name; }     // 读屏软件读到的是名字
 
     static readonly Brush LineColor = new SolidColorBrush(Color.FromRgb(0x94, 0xA3, 0xC4));
 
-    Agent selected;
     bool loading;
-    string nameBefore = "";     // 选中的主体改名之前的名字：改成重名的话退回去
 
-    // 这个方框在哪个栏目里：项目栏目里只显示那个项目的团队，别的栏目显示最上层的团队
+    // 这个方框在哪个栏目里；显示哪个团队由同一个栏目的几个方框共用（OrgFocus.Scope），在项目表或“当前团队”里就地切换
     readonly Section section;
-    string Scope => section?.ProjectId ?? "";
+    readonly OrgFocus focus;
+    string Scope => focus.Scope;
     Project Proj => Projects.Find(Scope);
     bool Gone => Scope.Length > 0 && Proj == null;      // 显示的项目已经删掉了
+    Agent selected => focus.Selected;
     Scene scene = new("");      // 现在画着的这张图（每次重画时重新算）
 
     // 拖动状态：要么在移动一个方框，要么在从圆点拉一条线
@@ -44,44 +40,77 @@ public partial class OrgView : UserControl
     public OrgView(Widget w, Section section = null)
     {
         this.section = section;
+        focus = OrgFocus.Of(section);
         InitializeComponent();
-        DeepBox.IsChecked = Store.Config.ViewAllDescendants;
         // 拖动中途鼠标被抢走（弹出确认框、切换窗口）：当作拖动结束，免得方框一直粘在鼠标上
         Surface.LostMouseCapture += (_, e) => { if (e.OriginalSource == Surface) EndDrag(null); };
-        // 主体多了或少了（包括 AI 经你同意后新建的下级）：画布和右边的说明都要跟着变。
-        // 有主体被删掉时，每个画布记着的那一步撤销都作废（看不见的画布也一样），免得撤销时拉回一个不存在的上级或连成圈
-        Store.Config.Agents.CollectionChanged += (_, e) =>
-        {
-            if (e.Action is NotifyCollectionChangedAction.Remove or NotifyCollectionChangedAction.Reset or NotifyCollectionChangedAction.Replace) Forget();
-            if (IsLoaded && !Projects.Applying) { Redraw(); RefreshDetail(); }
-        };
-        // 项目的结构变了（新建、挪动、删除项目，换总管、总监，成员进出）：之前那一步撤销作废，画布和右边都重来
-        Projects.Changed += () =>
-        {
-            Forget();
-            if (!IsLoaded) return;
-            if (selected != null && !new Scene(Scope).Has(selected)) { CommitName(); selected = null; }
-            RefreshTeams();
-            Redraw();
-            RefreshDetail();
-        };
         Loaded += (_, _) =>
         {
-            ServerGrantsChanged -= OnServerGrantsChanged;
-            ServerGrantsChanged += OnServerGrantsChanged;
-            foreach (var a in Store.Config.Agents) Watch(a);
-            if (selected != null && (!Store.Config.Agents.Contains(selected) || !new Scene(Scope).Has(selected))) selected = null;
-            if (Scope.Length == 0 && section != null) lastTop = section;
+            Attach(true);
+            focus.Check();
             RefreshTeams();
             Redraw();
-            RefreshDetail();
+            RefreshUndo();
         };
-        Unloaded += (_, _) =>
-        {
-            ServerGrantsChanged -= OnServerGrantsChanged;
-            foreach (var a in Store.Config.Agents) a.PropertyChanged -= Agent_Changed;
-        };
+        Unloaded += (_, _) => Attach(false);
     }
+
+    /// <summary>看得见时才盯着主体、项目和选中项的变化；换到别的栏目时松开，免得画布一直留在内存里。</summary>
+    void Attach(bool on)
+    {
+        Store.Config.Agents.CollectionChanged -= Agents_Changed;
+        Projects.Changed -= Projects_Changed;
+        focus.SelectedChanged -= Focus_Changed;
+        focus.ScopeChanged -= Scope_Changed;
+        focus.UndoChanged -= RefreshUndo;
+        OrgFocus.GrantsChanged -= Grants_Changed;
+        foreach (var a in Store.Config.Agents) a.PropertyChanged -= Agent_Changed;
+        if (!on) return;
+        Store.Config.Agents.CollectionChanged += Agents_Changed;
+        Projects.Changed += Projects_Changed;
+        focus.SelectedChanged += Focus_Changed;
+        focus.ScopeChanged += Scope_Changed;
+        focus.UndoChanged += RefreshUndo;
+        OrgFocus.GrantsChanged += Grants_Changed;
+        foreach (var a in Store.Config.Agents) Watch(a);
+    }
+
+    // 主体多了或少了（包括 AI 经你同意后新建的下级）：画布跟着变
+    void Agents_Changed(object sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (Projects.Applying) return;
+        focus.Check();
+        Redraw();
+    }
+
+    // 项目的结构变了（新建、挪动、删除项目，换总管、总监，成员进出）：团队列表和画布都重来
+    void Projects_Changed()
+    {
+        focus.Check();
+        RefreshTeams();
+        Redraw();
+    }
+
+    // 换了显示的团队（项目表里点了别的项目、双击了代表小项目的方框……）：换一张图，从左上角看起
+    void Scope_Changed()
+    {
+        EndDrag(null);
+        Tip.Text = "";
+        RefreshTeams();
+        Redraw();
+        RefreshUndo();
+        OrgScroll.ScrollToHorizontalOffset(0);
+        OrgScroll.ScrollToVerticalOffset(0);
+    }
+
+    void Focus_Changed(Agent old, Agent now)
+    {
+        // 拖动中途选中项被别处换掉：先结束拖动
+        if (moving != null && moving != now) EndDrag(null);
+        Redraw();
+    }
+
+    void Grants_Changed(object from, Agent a) => Redraw();      // 方框上的“完全放开”标记跟着变
 
     void Watch(Agent a)
     {
@@ -94,65 +123,71 @@ public partial class OrgView : UserControl
         if (Projects.Applying) return;      // 一次改好几处的中途：等改完一起刷新
         if (e.PropertyName is nameof(Agent.ParentId) or nameof(Agent.ProjectId))
         {
-            if (selected != null && !new Scene(Scope).Has(selected)) { CommitName(); selected = null; }      // 挪到别的项目去了
+            focus.Check();          // 挪到别的项目去了
             Redraw();
-            RefreshDetail();
         }
-        else if (e.PropertyName == nameof(Agent.FullLocal)) { Redraw(); if (sender == selected) RefreshDetail(); }
-        else if (sender == selected && e.PropertyName is nameof(Agent.CodeAccess) or nameof(Agent.WorkDir) or nameof(Agent.AllowCommands)
-                     or nameof(Agent.AiId))
-        {
-            RefreshCodeSummary();
-            if (e.PropertyName == nameof(Agent.AiId)) { RefreshServerSummary(); RefreshPanelSummary(); RefreshTeamSummary(); RefreshViewSummary(); }
-            else if (e.PropertyName == nameof(Agent.WorkDir)) { RefreshServerSummary(); RefreshPanelSummary(); RefreshViewSummary(); }    // “完全放开此刻起不起作用”取决于工作目录
-            // 这两个框没有绑定（完全放开时显示的是生效值）：在别的画布上改了，这里也要跟着变
-            if (e.PropertyName is nameof(Agent.AllowCommands) or nameof(Agent.CodeAccess))
-            {
-                var was = loading;
-                loading = true;             // 代码里改框的状态，不能当成用户点的
-                CmdBox.IsChecked = selected.Commands;
-                CodeBox.SelectedIndex = (int)selected.Files;
-                loading = was;
-            }
-        }
+        else if (e.PropertyName == nameof(Agent.FullLocal)) Redraw();      // “完全放开”的标记
     }
 
-    /// <summary>某个画布改了主体对服务器的权限（存在普通列表里，没有改动通知）：别的画布也要重画方框、刷新右边。</summary>
-    static event Action<OrgView, Agent> ServerGrantsChanged;
-
-    void OnServerGrantsChanged(OrgView from, Agent a)
+    void RefreshUndo()
     {
-        if (from == this) return;
+        var step = focus.Undo;
+        if (step == null) { UndoBtn.Visibility = Visibility.Collapsed; return; }
+        var what = step.What;
+        UndoBtn.Content = "撤销：" + (what.Length > 24 ? what.Substring(0, 24) + "…" : what);
+        UndoBtn.ToolTip = "撤销：" + what;
+        UndoBtn.Visibility = Visibility.Visible;
+    }
+
+    void Undo_Click(object sender, RoutedEventArgs e)
+    {
+        Tip.Text = focus.UndoLast();
         Redraw();
-        if (a == selected) RefreshDetail();
+    }
+
+    void Select(Agent a)
+    {
+        focus.Select(a);
+        if (a != null && !focus.HasDetail)
+            Tip.Text = $"已选中「{a.Name}」。这个栏目里没有「AI 明细」方框，看不到它的设置：右键它选「查看明细」，或者从「＋ 添加方框」里加一个「AI 明细」。";
     }
 
     // ───────────────────────── 工具栏 ─────────────────────────
 
     void New_Click(object sender, RoutedEventArgs e)
     {
-        var n = Store.Config.Agents.Count;
         // 先在看得见的区域里找一块空地，不压住别的方框；看得见的地方满了才往外放（放完会滚过去让你看到）
         var view = (OrgScroll.HorizontalOffset, OrgScroll.VerticalOffset, OrgScroll.ViewportWidth, OrgScroll.ViewportHeight);
         var (x, y) = Org.FreeSpot(new Scene(Scope), OrgScroll.HorizontalOffset + Org.Margin, OrgScroll.VerticalOffset + Org.Margin, within: view);
-        var name = "新主体 " + (n + 1);
-        for (var i = n + 2; Org.ByName(name) != null; i++) name = "新主体 " + i;
-        // 在项目的团队图上新建：它属于这个项目，上级是项目的总管，工作目录默认是项目文件夹。权限照旧一个都没开
-        var p = Proj;
-        var lead = p == null ? null : Projects.Lead(p);
-        var agent = new Agent { Name = name, X = x, Y = y, ProjectId = Scope, ParentId = lead?.Id ?? "", WorkDir = Projects.DefaultWorkDir(p, "") };
-        agent.WorkDirFromProject = agent.WorkDir.Length > 0;
-        Store.Config.Agents.Add(agent);
-        if (p != null)
-            Tip.Text = $"「{name}」在项目「{p.Name}」里" + (lead != null ? $"，上级是总管「{lead.Name}」" : "") +
-                       (agent.WorkDir.Length > 0 ? "，工作目录先填了项目文件夹" : "") + "。它的权限一个都没开，要用什么到右边打开。";
-        Select(agent);
+        var agent = AddAgent(x, y, Scope, Projects.Lead(Proj));
         // 在原来看得见的区域里找到的就不滚动（画布变大、多出滚动条时看得见的区域会小一点，但方框还在原地）
         var found = x >= view.Item1 && x + NodeW <= view.Item1 + view.Item3 && y >= view.Item2 && y + NodeH + Dot <= view.Item2 + view.Item4;
         if (!found) ScrollIntoView(agent);
+    }
+
+    /// <summary>
+    /// 新建一个主体放在 (x, y)：属于 scope 这个项目，上级是 boss，工作目录默认是项目文件夹。权限照旧一个都没开。
+    /// 新建完选中它，「AI 明细」把光标放进名称框。
+    /// </summary>
+    Agent AddAgent(double x, double y, string scope, Agent boss)
+    {
+        var n = Store.Config.Agents.Count;
+        var name = "新主体 " + (n + 1);
+        for (var i = n + 2; Org.ByName(name) != null; i++) name = "新主体 " + i;
+        var p = Projects.Find(scope);
+        var agent = new Agent { Name = name, X = x, Y = y, ProjectId = scope ?? "", ParentId = boss?.Id ?? "", WorkDir = Projects.DefaultWorkDir(p, "") };
+        agent.WorkDirFromProject = agent.WorkDir.Length > 0;
+        Store.Config.Agents.Add(agent);
+        Store.Audit(agent, boss == null ? "用户新建了这个主体" : $"用户新建了这个主体，上级是「{boss.Name}」", "已生效");
+        Tip.Text = $"新建了「{name}」" + (p != null ? $"，在项目「{p.Name}」里" : "") + (boss != null ? $"，上级是「{boss.Name}」" : "") +
+                   (agent.WorkDir.Length > 0 ? "，工作目录先填了项目文件夹" : "") + "。它的权限一个都没开，要用什么到「AI 明细」里打开。";
+        if (new Scene(Scope).Has(agent))
+        {
+            Select(agent);
+            focus.RequestRename(agent);
+        }
         Store.Save();
-        NameBox.Focus();
-        NameBox.SelectAll();
+        return agent;
     }
 
     /// <summary>方框不在看得见的区域里时，把画布滚过去。</summary>
@@ -168,9 +203,9 @@ public partial class OrgView : UserControl
 
     void Arrange_Click(object sender, RoutedEventArgs e)
     {
-        var before = Positions();
+        var before = focus.Positions();
         Org.AutoArrange(new Scene(Scope), OrgScroll.ViewportWidth, OrgScroll.ViewportHeight);
-        Remember(new UndoStep { What = "自动排列", Before = before, After = Positions() });
+        focus.Remember(new OrgFocus.UndoStep { What = "自动排列", Before = before, After = focus.Positions() });
         Redraw();
         OrgScroll.ScrollToHorizontalOffset(0);
         OrgScroll.ScrollToVerticalOffset(0);
@@ -178,10 +213,40 @@ public partial class OrgView : UserControl
         Store.Save();
     }
 
-    void Deep_Click(object sender, RoutedEventArgs e)
+    // ───────────────────────── 当前团队 ─────────────────────────
+
+    /// <summary>画布上面的“当前团队”：最上层的团队，加上每个项目（小项目缩进）。选一个就在这里换成那个团队。</summary>
+    void RefreshTeams()
     {
-        Store.Config.ViewAllDescendants = DeepBox.IsChecked == true;
-        Store.Save();
-        RefreshDetail();
+        var was = loading;
+        loading = true;     // 代码里换选中项，不能当成用户选的
+        var list = new List<TeamChoice> { new("", "👥 最上层的团队") };
+        foreach (var p in Projects.TreeOrder())
+            list.Add(new(p.Id, new string('　', Projects.Depth(p) * 2) + "📂 " + p.Name));
+        if (Gone) list.Insert(0, new(Scope, "（这个项目已经删掉了）"));
+        TeamBox.ItemsSource = list;
+        TeamBox.SelectedItem = list.FirstOrDefault(c => c.Id == Scope);
+        loading = was;
+    }
+
+    /// <summary>项目表、“当前团队”、双击代表小项目的方框都走这里：同一个栏目里的几个方框一起换成那个团队。</summary>
+    internal void ShowTeam(string projectId) => focus.ShowTeam(projectId);
+
+    void Team_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (loading || TeamBox.SelectedItem is not TeamChoice c || c.Id == Scope) return;
+        // 等这次选择处理完再换（换的时候会重做这个列表）
+        Dispatcher.BeginInvoke(() => focus.ShowTeam(c.Id));
+    }
+
+    /// <summary>关着的下拉框按方向键会直接换选中项，等于马上换团队：改成先把列表打开，用方向键挑好、按回车才换过去。</summary>
+    void Team_Keys(object sender, KeyEventArgs e)
+    {
+        if (!TeamBox.IsDropDownOpen && Keyboard.Modifiers == ModifierKeys.None
+            && e.Key is Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+        {
+            TeamBox.IsDropDownOpen = true;
+            e.Handled = true;
+        }
     }
 }

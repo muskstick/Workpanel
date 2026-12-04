@@ -79,12 +79,18 @@ public static partial class ClaudeCode
     /// 工作台可以在自己的文件夹里放一份官方的 Claude Code（见 ClaudeInstaller），这样就不依赖
     /// VS Code，也不依赖装在别处的那一份。平时放在程序所在的文件夹里（跟着程序走）；
     /// 数据文件夹被指定到别处时（测试、便携用法），放在数据文件夹里。
+    /// 程序文件夹里不放 exe 的放法（本机：只有源代码最外层一个「打开工作台.exe」，见 SourceCode.ExeOutside），
+    /// 新放的一份放在本机的应用数据文件夹 %LOCALAPPDATA%\Workpanel\claude-code，不放进 dist，也不放进源代码文件夹。
     /// </summary>
     static string AppCopy => Path.Combine(AppContext.BaseDirectory, "claude-code");
     static string DataCopy => Path.Combine(Path.GetFullPath(Store.Dir), "claude-code");
+    static string LocalCopy => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Workpanel", "claude-code");
     static bool DataMoved => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WORKPANEL_DATA"));
 
-    static string[] OwnFolders => DataMoved ? new[] { DataCopy, AppCopy } : new[] { AppCopy, DataCopy };
+    static string[] OwnFolders =>
+        DataMoved ? new[] { DataCopy, AppCopy }
+        : SourceCode.ExeOutside ? new[] { LocalCopy, AppCopy, DataCopy }
+        : new[] { AppCopy, DataCopy };
 
     /// <summary>工作台自己的那一份（如果有）。</summary>
     public static string OwnExe() =>

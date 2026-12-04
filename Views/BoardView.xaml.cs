@@ -85,6 +85,8 @@ public partial class BoardView : UserControl
         WidgetType.Todo => new TodoView(w),
         WidgetType.Workflow => new WorkflowView(w),
         WidgetType.Org => new OrgView(w, s),
+        WidgetType.OrgProjects => new OrgProjectsView(s),
+        WidgetType.OrgDetail => new OrgDetailView(s),
         WidgetType.Server => new ServerWidget(w),
         WidgetType.Schedule => new ScheduleView(w),
         _ => new TextBlock { Text = "未知的方框类型" }
@@ -130,7 +132,7 @@ public partial class BoardView : UserControl
         {
             var answer = MessageBox.Show(Window.GetWindow(this),
                 $"删除方框「{w.Title}」吗？方框里的内容会一起删除。" +
-                (w.Type is WidgetType.Chat or WidgetType.Org ? "\n\n（AI 主体和它们的会话不受影响，只是不在这里显示。）" : ""),
+                (w.Type is WidgetType.Chat || WidgetKinds.IsTeam(w.Type) ? "\n\n（AI 主体和它们的会话不受影响，只是不在这里显示。）" : ""),
                 "删除方框", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
             if (answer != MessageBoxResult.OK) return;
             section.Widgets.Remove(w);

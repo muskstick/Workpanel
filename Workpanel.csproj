@@ -9,7 +9,7 @@
     <AssemblyName>Workpanel</AssemblyName>
     <RootNamespace>Workpanel</RootNamespace>
     <!-- 版本号：发布新版本时由 tools\release.ps1 改。面板「设置 → 程序」里显示，检查更新时拿它和更新仓库里的比 -->
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <!-- 更新仓库（“账号/仓库名”）：面板从它最新的发布里下载新版本 -->
     <UpdateRepo>muskstick/Workpanel-updates</UpdateRepo>
     <!-- 入口在 Connect\ToolRelay.cs 的 Program.Main：平时打开工作台；带“tool-relay”参数启动时只当传话筒、不开窗口 -->
@@ -39,7 +39,7 @@
   </ItemGroup>
 
   <!-- 「打开工作台.exe」（launcher\Launcher.cs）：没装 .NET 8 的电脑上用中文提示，关掉后打开下载页面；装了就直接打开工作台。
-       它要在没有 .NET 8 的电脑上也能运行，所以用 Windows 自带的 .NET Framework 编译器编译，发布时放到程序旁边和源代码文件夹最外层。 -->
+       它要在没有 .NET 8 的电脑上也能运行，所以用 Windows 自带的 .NET Framework 编译器编译，发布时放到程序旁边（给别人的程序包里用）。 -->
   <Target Name="PublishLauncher" AfterTargets="Publish">
     <!-- 写在目标里面：到这时 IntermediateOutputPath（obj\…）才有值；写在外面的话它是空的，会编译到项目最外层 -->
     <PropertyGroup>
@@ -51,9 +51,44 @@
     <Exec Condition="Exists('$(LauncherCsc)')"
           Command="&quot;$(LauncherCsc)&quot; /nologo /target:winexe /optimize+ /codepage:65001 &quot;/out:$(LauncherTemp)&quot; /reference:System.Windows.Forms.dll &quot;/win32icon:$(MSBuildProjectDirectory)\Assets\Workpanel.ico&quot; &quot;$(MSBuildProjectDirectory)\launcher\Launcher.cs&quot;" />
     <Copy Condition="Exists('$(LauncherCsc)')" SourceFiles="$(LauncherTemp)" DestinationFiles="$(PublishDir)打开工作台.exe" />
-    <!-- 源代码文件夹最外层也放一份：双击它会去旁边的 dist 里打开程序。它正开着（被占用）也不让发布失败 -->
-    <Copy Condition="Exists('$(LauncherCsc)')" SourceFiles="$(LauncherTemp)" DestinationFiles="$(MSBuildProjectDirectory)\打开工作台.exe"
-          ContinueOnError="WarnAndContinue" />
+    <!-- 源代码文件夹最外层的「打开工作台.exe」是另一种：工作台程序自己的启动文件，改成直接加载旁边 dist 里的 Workpanel.dll。
+         这样 dist 里不用放任何 exe（换程序时也不往里放，见 SourceCode.ExeOutside）。它正开着（被占用）也不让发布失败。 -->
+    <MakeOuterHost Source="$(PublishDir)Workpanel.exe" Destination="$(MSBuildProjectDirectory)\打开工作台.exe" Condition="Exists('$(PublishDir)Workpanel.exe')" />
   </Target>
+
+  <!-- 把 .NET 生成的 Workpanel.exe（里面写着要加载的“Workpanel.dll”）复制一份，改成加载“dist\Workpanel.dll”。
+       .NET 的启动程序本来就支持这里写带子文件夹的相对路径。 -->
+  <UsingTask TaskName="MakeOuterHost" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var bytes = System.IO.File.ReadAllBytes(Source);
+        var from = System.Text.Encoding.UTF8.GetBytes("Workpanel.dll\0");
+        var to = System.Text.Encoding.UTF8.GetBytes("dist\\Workpanel.dll\0");
+        var at = -1;
+        for (var i = 0; i + from.Length <= bytes.Length && at < 0; i++)
+        {
+            var j = 0;
+            while (j < from.Length && bytes[i + j] == from[j]) j++;
+            if (j == from.Length) at = i;
+        }
+        var room = at >= 0;
+        for (var k = at + from.Length; room && k < at + to.Length; k++) room = bytes[k] == 0;
+        if (!room)
+        {
+            Log.LogWarning("没能生成最外层的「打开工作台.exe」：在 Workpanel.exe 里没找到要改的地方。");
+        }
+        else
+        {
+            System.Array.Copy(to, 0, bytes, at, to.Length);
+            try { System.IO.File.WriteAllBytes(Destination, bytes); }
+            catch (System.Exception e) { Log.LogWarning("最外层的「打开工作台.exe」这次没有更新（可能正开着）：" + e.Message); }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
 
 </Project>

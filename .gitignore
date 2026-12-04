@@ -15,3 +15,7 @@ agent-workspaces/
 
 # 发布时自动放在最外层的启动器
 /打开工作台.exe
+
+# Python 版工作台的数据（设置、会话、密钥都在这里）
+/py-data/
+/py-agent-workspaces/

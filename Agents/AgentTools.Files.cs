@@ -190,16 +190,26 @@ public static partial class AgentTools
         return null;
     }
 
-    /// <summary>服务器设置里用到的私钥文件：不管叫什么名字、放在哪里，任何 AI 都不许碰。</summary>
-    internal static List<string> FencedFiles() =>
-        Store.Config.Servers.Where(s => !string.IsNullOrWhiteSpace(s.KeyPath)).Select(s => Canonical(s.KeyPath)).Where(p => p != null)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    /// <summary>
+    /// 单个的禁区文件：服务器设置里用到的私钥文件（不管叫什么名字、放在哪里），
+    /// 还有放在程序文件夹外面、用来打开工作台的那个 exe（传话筒也是靠它启动的，被改掉就等于改了工作台本身）。
+    /// </summary>
+    internal static List<string> FencedFiles()
+    {
+        var list = Store.Config.Servers.Where(s => !string.IsNullOrWhiteSpace(s.KeyPath)).Select(s => Canonical(s.KeyPath)).Where(p => p != null).ToList();
+        if (ProgramExe() is { } exe) list.Add(exe);
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    static string ProgramExe() => SourceCode.OutsideExe is { } exe ? Canonical(exe) : null;
 
     /// <summary>这个位置（绝对路径，已换成长文件名）是否在上面那些禁区里；是的话返回给 AI 看的原因。</summary>
     internal static string FenceOf(string full)
     {
         foreach (var (path, why) in FencedFolders())
             if (IsUnder(full, path)) return why;
+        if (ProgramExe() is { } exe && exe.Equals(full, StringComparison.OrdinalIgnoreCase))
+            return "这是打开工作台用的程序本身，不允许 AI 读写。";
         return FencedFiles().Any(f => f.Equals(full, StringComparison.OrdinalIgnoreCase))
             ? "这是服务器登录用的密钥文件，不允许 AI 读写。"
             : null;

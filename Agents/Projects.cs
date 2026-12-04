@@ -145,12 +145,6 @@ public static class Projects
     /// <summary>scope（"" = 最上层）这一层的“头”：项目的总管，最上层是总监。</summary>
     public static Agent HeadOf(string scope) => string.IsNullOrEmpty(scope) ? Director : Lead(Find(scope));
 
-    public static Section SectionOf(Project p) => p == null ? null : C.Sections.FirstOrDefault(s => s.ProjectId == p.Id);
-
-    /// <summary>显示最上层团队的栏目：左边栏第一个放着团队图、又不是项目栏目的栏目（用户删光了就没有）。</summary>
-    public static Section TopTeamSection() =>
-        C.Sections.FirstOrDefault(s => s.ProjectId.Length == 0 && s.Widgets?.Any(w => w?.Type == WidgetType.Org) == true);
-
     public static string Label(Agent a) =>
         IsDirector(a) ? "总监" : LedBy(a) is { } p ? $"项目「{p.Name}」的总管" : Of(a) is { } q ? $"项目「{q.Name}」的成员" : "";
 
@@ -186,7 +180,7 @@ public static class Projects
     // ───────────────────────── 读进来时整理一遍 ─────────────────────────
 
     /// <summary>
-    /// 读设置文件时调用：只清掉指向不存在的东西的编号、补上缺的栏目，不弹任何框，也不存盘。
+    /// 读设置文件时调用：只清掉指向不存在的东西的编号、去掉以前版本留下的项目栏目，不弹任何框，也不存盘。
     /// 上下级（ParentId）一律不动：改了就等于让别的主体能派活给它、看它的会话。不合规矩的地方列在画布的「团队设置」里，由用户处理。
     /// </summary>
     public static void Repair()
@@ -220,21 +214,14 @@ public static class Projects
             if (a.ProjectId.Length > 0 && Find(a.ProjectId) == null) a.ProjectId = "";
         if (C.DirectorId.Length > 0 && (Director == null || Director.ProjectId.Length > 0 || LedBy(Director) != null)) C.DirectorId = "";
 
-        // 栏目：每个项目一个；指向不存在的项目的栏目变回普通栏目（里面的东西都留着）
-        var claimed = new HashSet<string>();
-        foreach (var s in C.Sections)
+        // 项目不再各占一个左边栏的栏目（2026-12-02 用户要的：项目都在「AI 团队」里切换）。
+        // 以前版本留下的项目栏目：里面只有团队方框的整个去掉（项目、成员、会话都还在）；放了别的方框的变回普通栏目，东西都留着。
+        // 旧版本再打开时会把项目栏目补回来，下次用这个版本打开又会去掉，所以每次读进来都整理一遍。
+        foreach (var s in C.Sections.Where(s => s.ProjectId.Length > 0).ToList())
         {
-            if (s.ProjectId.Length == 0) continue;
-            if (Find(s.ProjectId) == null || !claimed.Add(s.ProjectId)) s.ProjectId = "";
+            if (s.Widgets.All(w => w == null || WidgetKinds.IsTeam(w.Type))) C.Sections.Remove(s);
+            else s.ProjectId = "";
         }
-        foreach (var p in All)
-        {
-            var s = SectionOf(p);
-            if (s == null) C.Sections.Add(s = Templates.Project(p.Name, p.Id));
-            if (s.Name != p.Name && s.Name.Trim().Length > 0) p.Name = s.Name;      // 名字以左边栏为准（用户就在那里改）
-        }
-        foreach (var s in C.Sections) Bind(s);
-        ArrangeSections();
     }
 
     /// <summary>不合规矩、但读进来时没有自动改的地方（给用户看）。</summary>
@@ -259,91 +246,12 @@ public static class Projects
         return list;
     }
 
-    // ───────────────────────── 左边栏：每个项目一个栏目 ─────────────────────────
-
-    /// <summary>项目栏目的名字就是项目的名字：用户在左边栏或标题里改了，项目跟着改。</summary>
-    static void Bind(Section s)
-    {
-        s.PropertyChanged -= Section_Changed;
-        s.PropertyChanged += Section_Changed;
-    }
-
-    static void Section_Changed(object sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName != nameof(Section.Name) || sender is not Section s || Find(s.ProjectId) is not { } p) return;
-        if (s.Name.Trim().Length > 0 && p.Name != s.Name) { p.Name = s.Name; Changed?.Invoke(); }
-    }
-
-    /// <summary>
-    /// 把左边栏排成“大项目下面紧跟着它的小项目”，并算好每个项目栏目缩进几格。
-    /// 只用 Move 挪位置（不删了再加：那样会把正在显示的栏目和它的方框丢掉）。别的栏目的先后不变。
-    /// </summary>
-    public static void ArrangeSections()
-    {
-        var sections = C.Sections;
-        var target = Flatten(sections.ToList());
-        Apply(target);
-        foreach (var s in sections)
-            s.Depth = Find(s.ProjectId) is { } p ? Depth(p) : 0;
-    }
-
-    /// <summary>按现在的先后，排成树再摊平：根是普通栏目和最上层（或上一层没有栏目）的项目栏目，项目栏目的孩子是它的小项目。</summary>
-    static List<Section> Flatten(List<Section> order)
-    {
-        Section ParentSection(Section s) =>
-            Find(s.ProjectId) is { } p && Parent(p) is { } up && SectionOf(up) is { } ps && ps != s ? ps : null;
-
-        var result = new List<Section>();
-        var seen = new HashSet<Section>();
-        void Walk(Section s)
-        {
-            if (!seen.Add(s)) return;
-            result.Add(s);
-            foreach (var child in order.Where(x => ParentSection(x) == s)) Walk(child);
-        }
-        foreach (var s in order.Where(x => ParentSection(x) == null)) Walk(s);
-        foreach (var s in order) if (!seen.Contains(s)) Walk(s);        // 圈：照样排上
-        return result;
-    }
-
-    static void Apply(List<Section> target)
-    {
-        var sections = C.Sections;
-        for (var i = 0; i < target.Count; i++)
-        {
-            var j = sections.IndexOf(target[i]);
-            if (j >= 0 && j != i) sections.Move(j, i);
-        }
-    }
-
-    /// <summary>上移 / 下移一个栏目：项目栏目连同它的小项目整块一起挪；小项目只在同一个大项目里面挪。</summary>
-    public static void MoveBlock(Section s, int offset)
-    {
-        var order = C.Sections.ToList();
-        var flat = Flatten(order);
-        Section ParentSection(Section x) =>
-            Find(x.ProjectId) is { } p && Parent(p) is { } up && SectionOf(up) is { } ps && ps != x ? ps : null;
-        var parent = ParentSection(s);
-        var siblings = flat.Where(x => ParentSection(x) == parent).ToList();
-        var i = siblings.IndexOf(s);
-        var j = i + offset;
-        if (i < 0 || j < 0 || j >= siblings.Count) return;
-        // 在“先后顺序”里把 s 挪到相邻那位的前面（上移）或后面（下移），再摊平（孩子跟着各自的大项目走）
-        order.Remove(s);
-        var neighbor = siblings[j];
-        var at = order.IndexOf(neighbor);
-        order.Insert(offset < 0 ? at : at + 1, s);
-        Apply(Flatten(order));
-        foreach (var x in C.Sections) x.Depth = Find(x.ProjectId) is { } p ? Depth(p) : 0;
-    }
-
     // ───────────────────────── 结构改动（只从界面上调用） ─────────────────────────
 
     static void Done(Agent who, string what)
     {
         Store.Audit(who, what, "已生效");
         Applying = false;
-        ArrangeSections();
         Changed?.Invoke();
         Store.Save();
     }
@@ -363,8 +271,8 @@ public static class Projects
     public static List<Agent> LeadCandidates(string scope) =>
         C.Agents.Where(a => a.ProjectId == (scope ?? "") && !IsDirector(a) && LedBy(a) == null).ToList();
 
-    /// <summary>建一个项目，返回它的栏目。不行时抛出 InvalidOperationException，消息就是给用户看的原因。</summary>
-    public static Section Create(ProjectRequest r)
+    /// <summary>建一个项目（只在「AI 团队」里，不加左边栏的栏目）。不行时抛出 InvalidOperationException，消息就是给用户看的原因。</summary>
+    public static Project Create(ProjectRequest r)
     {
         var name = (r.Name ?? "").Trim();
         if (name.Length == 0) throw new InvalidOperationException("请给项目起个名字。");
@@ -422,13 +330,8 @@ public static class Projects
                 C.Agents.Add(lead);
             }
             p.LeadId = lead.Id;
-
-            // 栏目先加在最后：Done 里整理左边栏时，小项目会挪到大项目那一块的最后
-            var section = Templates.Project(name, p.Id);
-            Bind(section);
-            C.Sections.Add(section);
             Done(lead, $"用户新建了项目「{PathName(p)}」，由它当总管" + (bring.Count > 0 ? $"，带进来 {bring.Count} 个下级" : ""));
-            return section;
+            return p;
         }
         finally { Applying = false; }
     }
@@ -444,10 +347,11 @@ public static class Projects
     }
 
     /// <summary>
-    /// 把一个主体（连同它下面的人）挪到另一个项目（"" = 最上层）。挪过去以后它的上级是那个项目的总管（最上层就没有上级）。
+    /// 把一个主体挪到另一个项目（"" = 最上层）。挪过去以后它的上级是那个项目的总管（最上层就没有上级）。
+    /// withSubs：它下面的人一起挪（默认）；false = 只挪它自己，它的直接下级留在原地，改归它原来的上级管。
     /// 返回给用户看的一句话。不行时抛出 InvalidOperationException。
     /// </summary>
-    public static string MoveAgent(Agent a, string targetScope)
+    public static string MoveAgent(Agent a, string targetScope, bool withSubs = true)
     {
         targetScope ??= "";
         if (IsDirector(a)) throw new InvalidOperationException($"「{a.Name}」是总监，不属于任何项目。");
@@ -456,13 +360,17 @@ public static class Projects
         var target = Find(targetScope);
         if (targetScope.Length > 0 && target == null) throw new InvalidOperationException("那个项目已经不在了。");
         var group = new List<Agent> { a };
-        foreach (var d in Org.Descendants(a))
-        {
-            if (d.ProjectId != a.ProjectId || LedBy(d) != null || IsDirector(d))
-                throw new InvalidOperationException($"「{a.Name}」下面的「{d.Name}」不在同一个项目里，先把上下级理顺再挪。");
-            group.Add(d);
-        }
-        if (BusyIn(group) is { } busy) throw new InvalidOperationException(busy + "。");
+        var left = withSubs ? new List<Agent>() : Org.Children(a);       // 只挪它自己时，留在原地的直接下级
+        if (withSubs)
+            foreach (var d in Org.Descendants(a))
+            {
+                if (d.ProjectId != a.ProjectId || LedBy(d) != null || IsDirector(d))
+                    throw new InvalidOperationException($"「{a.Name}」下面的「{d.Name}」不在同一个项目里，先把上下级理顺再挪。");
+                group.Add(d);
+            }
+        else if (left.FirstOrDefault(k => k.ProjectId != a.ProjectId || LedBy(k) != null) is { } odd)
+            throw new InvalidOperationException($"「{a.Name}」下面的「{odd.Name}」不在同一个项目里，先把上下级理顺再挪。");
+        if (BusyIn(group.Concat(left)) is { } busy) throw new InvalidOperationException(busy + "。");
 
         var boss = target == null ? null : Lead(target);
         var scene = new Scene(targetScope);
@@ -473,17 +381,21 @@ public static class Projects
         Applying = true;
         try
         {
+            foreach (var k in left) k.ParentId = a.ParentId;      // 留在原地的下级交给它原来的上级（同一个项目里的人，或者没有上级）
             foreach (var m in group) { m.ProjectId = targetScope; m.X = Math.Max(0, m.X + dx); m.Y = Math.Max(0, m.Y + dy); }
             a.ParentId = boss?.Id ?? "";
             var placed = new Scene(targetScope);
             foreach (var m in group.Skip(1))
                 if (!Org.IsFree(placed, m.X, m.Y, m)) (m.X, m.Y) = Org.FreeSpot(placed, m.X, m.Y, m);
             Done(a, $"用户把它从{(from == null ? "最上层" : $"项目「{from.Name}」")}挪到了{(target == null ? "最上层" : $"项目「{target.Name}」")}" +
-                    (group.Count > 1 ? $"，下面的 {group.Count - 1} 个主体一起挪了过去" : ""));
+                    (group.Count > 1 ? $"，下面的 {group.Count - 1} 个主体一起挪了过去" : "") +
+                    (left.Count > 0 ? $"，它原来的 {left.Count} 个直接下级留在原地" : ""));
         }
         finally { Applying = false; }
+        var oldBoss = Org.Find(left.FirstOrDefault()?.ParentId);
         return $"已把「{a.Name}」" + (group.Count > 1 ? $"和它下面的 {group.Count - 1} 个主体" : "") +
                $"挪到{(target == null ? "最上层" : $"项目「{target.Name}」")}。" +
+               (left.Count > 0 ? $"它原来的下级（{string.Join("、", left.Select(k => k.Name))}）留在原地，改归{(oldBoss == null ? "你直接管" : $"「{oldBoss.Name}」管")}。" : "") +
                (boss != null ? $"它的上级现在是总管「{boss.Name}」：总管可以派活给它、看它的会话。" : "它现在没有上级，直接对你负责。") +
                "权限都没有变。";
     }
@@ -590,10 +502,10 @@ public static class Projects
                         ? $"· 小项目「{q.Name}」的总管「{l.Name}」改向「{head.Name}」汇报：「{head.Name}」可以把任务派给它、看它的会话；\n"
                         : $"· 小项目「{q.Name}」的总管「{l.Name}」改为直接对你负责；\n";
         }
-        return lines + "· 左边栏的这个栏目和里面的方框会删掉。";
+        return lines.TrimEnd('；', '\n') + "。";
     }
 
-    /// <summary>删除项目：成员回到上一层（总管照旧向原来的上级汇报），小项目也挪到上一层，栏目删掉。主体和会话都留着。</summary>
+    /// <summary>删除项目：成员回到上一层（总管照旧向原来的上级汇报），小项目也挪到上一层。主体和会话都留着。</summary>
     public static string Delete(Project p)
     {
         var members = C.Agents.Where(a => a.ProjectId == p.Id).ToList();
@@ -622,11 +534,22 @@ public static class Projects
                     var (x, y) = Org.FreeSpot(scene, scene.X(m), scene.Y(m), m);
                     scene.Move(m, x, y);
                 }
-            if (SectionOf(p) is { } s) C.Sections.Remove(s);
             Done(lead, $"用户删除了项目「{p.Name}」，{members.Count} 个成员回到了{(Find(up) is { } u ? $"项目「{u.Name}」" : "最上层")}");
         }
         finally { Applying = false; }
         return $"已删除项目「{p.Name}」。{members.Count} 个成员回到了{(Find(up) is { } upper ? $"项目「{upper.Name}」" : "最上层")}，会话都还在。";
+    }
+
+    /// <summary>项目改名（只在「AI 项目表」里改）。名字的长短由调用的地方先查好。</summary>
+    public static void Rename(Project p, string name)
+    {
+        name = (name ?? "").Trim();
+        if (name.Length == 0 || p.Name == name) return;
+        var old = p.Name;
+        p.Name = name;
+        Store.Audit(Lead(p), $"用户把项目「{old}」改名为「{name}」", "已生效");
+        Changed?.Invoke();
+        Store.Save();
     }
 
     public static void SetFolder(Project p, string folder)

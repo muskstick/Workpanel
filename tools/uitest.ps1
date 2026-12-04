@@ -15,12 +15,17 @@
 # moved for a few seconds, so leave the computer alone while it runs. Only do this when asked to.
 # Keep this file ASCII only: Windows PowerShell 5.1 misreads UTF-8 scripts without a BOM.
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot '..\dist\Workpanel.exe'),
+  [string]$Exe = (Join-Path $PSScriptRoot '..\bin\Release\net8.0-windows\Workpanel.exe'),
   [string]$Out = (Join-Path $env:TEMP 'workpanel-uitest'),
   [switch]$Foreground
 )
 
 $ErrorActionPreference = 'Stop'
+# never test the installed copy in dist: the tests change files next to the program they start
+# (on 2026-12-02 a run against dist replaced the user's real claude-code\claude.exe with the mock one)
+if ((Split-Path -Parent ([IO.Path]::GetFullPath($Exe))).TrimEnd('\') -ieq [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\dist')).TrimEnd('\')) {
+  throw 'refusing to test dist\Workpanel.exe (the installed copy): build first and test bin\Release, or pass -Exe with a copy elsewhere'
+}
 if (-not $Foreground -and -not $env:WORKPANEL_TEST_DESKTOP) {
   . (Join-Path $PSScriptRoot 'hidden-desktop.ps1')
   Invoke-OnHiddenDesktop $PSCommandPath "-Exe '$Exe' -Out '$Out'" 2400     # a full run takes about 25 minutes
@@ -426,14 +431,13 @@ try {
     if ($ub) { $cutUndoText = $ub.Current.Name; Click $ub; Start-Sleep -Milliseconds 1000 }
     $posCutUndone = Positions
   }
-  # -- in "edit layout" mode the full-size team box says why nothing can be dragged, and how to get back --
-  Toggle (Find $root 'EditBtn'); Start-Sleep -Milliseconds 600
-  $fullBoxHint = (Find $root 'MoveHint').Current.Name
-  Toggle (Find $root 'EditBtn'); Start-Sleep -Milliseconds 600
-
   Mark 'hierarchy, layout and canvas done'
   # ---- 6. workflow, todo, settings, new-section dialog ------------------------------------
   Nav $root 2
+  # -- in "edit layout" mode a full-size box says why nothing can be dragged, and how to get back --
+  Toggle (Find $root 'EditBtn'); Start-Sleep -Milliseconds 600
+  $fullBoxHint = (Find $root 'MoveHint').Current.Name
+  Toggle (Find $root 'EditBtn'); Start-Sleep -Milliseconds 600
   Click (Find $root 'RunBtn')
   Start-Sleep -Milliseconds 4000
   Shot '5-workflow'
@@ -1545,7 +1549,7 @@ Check ($moved -gt 0 -and @(Overlaps $posArranged).Count -eq 0 -and $treeProblems
 Check ($undoShown -and $arrangeTip.Length -gt 0 -and $notRestored.Count -eq 0 -and $undoGone) "canvas: one click on undo puts every box back where it was - not restored: $($notRestored -join ',')"
 $cutMoved = if ($boxWithBoss) { @($posUndone.Keys | Where-Object { $posCut[$_].X -ne $posUndone[$_].X -or $posCut[$_].Y -ne $posUndone[$_].Y -or $posCutUndone[$_].X -ne $posUndone[$_].X -or $posCutUndone[$_].Y -ne $posUndone[$_].Y }) } else { @('no box with a boss') }
 Check ($boxWithBoss -and $posCut[$boxWithBoss].P -eq '' -and $posCutUndone[$boxWithBoss].P -eq $posUndone[$boxWithBoss].P -and $cutUndoText.Length -gt 0 -and $cutMoved.Count -eq 0) "canvas: undoing a boss change puts back only that boss and moves no box - box: $boxWithBoss undo: $cutUndoText moved: $($cutMoved -join ',')"
-Check ($fullBoxHint -like ('*' + [string][char]0x5B8C + [char]0x6210 + [char]0x7F16 + [char]0x8F91 + '*')) "canvas: in edit-layout mode the full-size team box explains that it cannot move and how to get back to the boxes inside - $fullBoxHint"
+Check ($fullBoxHint -like ('*' + [string][char]0x5B8C + [char]0x6210 + [char]0x7F16 + [char]0x8F91 + '*')) "layout: in edit-layout mode a full-size box explains that it cannot move and how to get back to what is inside - $fullBoxHint"
 $finalPos = @{}; foreach ($ag in $saved.Agents) { $finalPos[$ag.Id] = [pscustomobject]@{ X = [double]$ag.X; Y = [double]$ag.Y; P = "$($ag.ParentId)" } }
 $helperId = @($saved.Agents | Where-Object { $_.Name -eq 'cc-helper' })[0].Id
 Check ($helperId -and @(Overlaps $finalPos | Where-Object { $_ -like "*$helperId*" }).Count -eq 0) 'canvas: a subordinate created by an AI is placed on free space, not on top of another box'

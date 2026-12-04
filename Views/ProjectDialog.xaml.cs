@@ -3,20 +3,21 @@ using System.Windows.Controls;
 
 namespace Workpanel.Views;
 
-/// <summary>新建一个项目（独立的 AI 团队）：名称、放在哪里、项目文件夹、谁当总管。建好后 Result 是它在左边栏的栏目。</summary>
+/// <summary>新建一个项目（独立的 AI 团队）：名称、放在哪里、项目文件夹、谁当总管。建好后 Result 是这个项目（不加左边栏的栏目）。</summary>
 public partial class ProjectDialog : Window
 {
     // ToString：读屏软件（和自动测试）读到的是名字，不是记录本身
     record Choice(string Id, string Name) { public override string ToString() => Name; }
     record LeadChoice(Agent Agent, string Name) { public override string ToString() => Name; }
 
-    public Section Result { get; private set; }
+    public Project Result { get; private set; }
 
     string suggestedFolder = "", suggestedLead = "";
 
     /// <param name="parentId">预先选好的大项目（"" = 最上层）。</param>
     /// <param name="name">预先填好的名字（空 = 用“新项目”）。</param>
-    public ProjectDialog(string parentId = "", string name = "")
+    /// <param name="lead">预先选好的总管（已有的主体，要和项目在同一层；null = 新建一位）。</param>
+    public ProjectDialog(string parentId = "", string name = "", Agent lead = null)
     {
         InitializeComponent();
         var places = new List<Choice> { new("", "最上层（由总监管）") };
@@ -24,6 +25,8 @@ public partial class ProjectDialog : Window
         ParentBox.ItemsSource = places;
         ParentBox.SelectedItem = places.FirstOrDefault(c => c.Id == (parentId ?? "")) ?? places[0];
         NameBox.Text = (name ?? "").Trim().Length > 0 ? name.Trim() : Unique("新项目", n => Projects.All.Any(p => p.Name == n));
+        if (lead != null && LeadBox.ItemsSource is IEnumerable<LeadChoice> leads && leads.FirstOrDefault(l => l.Agent == lead) is { } pick)
+            LeadBox.SelectedItem = pick;
         Loaded += (_, _) => { NameBox.Focus(); NameBox.SelectAll(); };
     }
 

@@ -14,12 +14,17 @@
 # shows up and nothing takes the foreground. -Foreground runs it on the visible desktop instead
 # (windows and confirm dialogs pop to the front); only do that when asked to.
 param(
-  [string]$Exe = (Join-Path $PSScriptRoot '..\dist\Workpanel.exe'),
+  [string]$Exe = (Join-Path $PSScriptRoot '..\bin\Release\net8.0-windows\Workpanel.exe'),
   [string]$Out = (Join-Path $env:TEMP 'wp-cc-real'),
   [switch]$Foreground
 )
 
 $ErrorActionPreference = 'Stop'
+# never test the installed copy in dist: the tests change files next to the program they start
+# (on 2026-12-02 a run against dist replaced the user's real claude-code\claude.exe with the mock one)
+if ((Split-Path -Parent ([IO.Path]::GetFullPath($Exe))).TrimEnd('\') -ieq [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\dist')).TrimEnd('\')) {
+  throw 'refusing to test dist\Workpanel.exe (the installed copy): build first and test bin\Release, or pass -Exe with a copy elsewhere'
+}
 if (-not $Foreground -and -not $env:WORKPANEL_TEST_DESKTOP) {
   . (Join-Path $PSScriptRoot 'hidden-desktop.ps1')
   Invoke-OnHiddenDesktop $PSCommandPath "-Exe '$Exe' -Out '$Out'"
@@ -317,11 +322,10 @@ try {
   PickAgent 4
   Say 'hello plan PLAN-TALK-MARKER'
 
-  # ---- the boss reviews (switched on in the team settings): a boss driven by the real program wants to finish
+  # ---- the boss reviews (switched on in the team rules of the project table box): a boss driven by the real program wants to finish
   #      without reviewing its subordinate's report, is reminded once, then accepts it through the app ----
   (Find $root 'Nav').FindAll($Scope::Children, $nav)[1].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
   Start-Sleep -Milliseconds 800
-  Click (Find $root 'ScopeBtn'); Start-Sleep -Milliseconds 600
   (Find $root 'ReviewBox').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); Start-Sleep -Milliseconds 600
   $reviewOn = ([IO.File]::ReadAllText((Join-Path $data 'config.json'), $utf8) | ConvertFrom-Json).RequireReview
   (Find $root 'Nav').FindAll($Scope::Children, $nav)[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()

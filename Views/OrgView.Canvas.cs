@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -45,7 +44,7 @@ public partial class OrgView
             {
                 e.Handled = true;
                 if (e.ClickCount < 2) return;
-                RememberParent(child, null, $"断开「{parent.Name}」和「{child.Name}」");
+                focus.RememberParent(child, null, $"断开「{parent.Name}」和「{child.Name}」");
                 child.ParentId = "";
                 Store.Audit(child, "用户断开了它和上级的关系", "已生效");
                 Tip.Text = $"已断开：「{child.Name}」现在没有上级，直接对你负责。改错了可以点「撤销」。";
@@ -81,7 +80,7 @@ public partial class OrgView
         {
             ScopeBanner.Visibility = Projects.All.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ScopeBannerText.Text = "最上层的团队：总监、还没放进项目的主体，以及最上层各个项目的总管（📂，双击打开那个项目的团队，也可以在上面的「当前团队」里切换）。" +
-                                   (Projects.Director is { } d ? $"总监是「{d.Name}」。" : "还没有总监（在「团队设置」里选）。");
+                                   (Projects.Director is { } d ? $"总监是「{d.Name}」。" : "还没有总监（在「AI 项目表」里选）。");
             return;
         }
         if (p == null) { ScopeBanner.Visibility = Visibility.Collapsed; return; }
@@ -137,7 +136,7 @@ public partial class OrgView
                 Text = via != null ? "📂 " + led.Name : "总管", Foreground = (Brush)FindResource("AccentBrush"),
                 ToolTip = via != null ? $"代表项目「{led.Name}」：双击打开这个项目的团队" : $"项目「{led.Name}」的总管"
             });
-        if (FullText(a) is { Length: > 0 } full)
+        if (OrgFocus.FullText(a) is { Length: > 0 } full)
             badges.Add(new TextBlock { Text = "⚠ 完全放开", Foreground = (Brush)FindResource("DangerBrush"), ToolTip = full });
         if (badges.Count > 0)
         {
@@ -159,7 +158,7 @@ public partial class OrgView
         var isSelected = a == selected;
         var node = new NodeBox
         {
-            Label = a.Name, Pick = () => Select(a),
+            Label = a.Name, Pick = () => Select(a), Menu = () => { Select(a); ShowMenu(a); },
             Width = NodeW, Height = NodeH, Padding = new Thickness(12, 6, 12, 6),
             Background = isSelected ? new SolidColorBrush(Color.FromRgb(0xEE, 0xF3, 0xFF)) : Brushes.White,
             BorderBrush = isSelected ? (Brush)FindResource("AccentBrush") : (Brush)FindResource("LineBrush"),
@@ -167,10 +166,11 @@ public partial class OrgView
             CornerRadius = new CornerRadius(10),
             Cursor = Cursors.SizeAll,
             Child = panel,
-            ToolTip = via != null ? $"代表项目「{via.Name}」：双击打开这个项目的团队；点击选中，按住拖动可以移动位置" : "点击选中，按住拖动可以移动位置"
+            ToolTip = via != null ? $"代表项目「{via.Name}」：双击打开这个项目的团队；点击选中，按住拖动可以移动位置，右键可以归类、转移、添加、删除"
+                : "点击选中，按住拖动可以移动位置；右键可以归类、转移、添加、删除"
         };
         System.Windows.Automation.AutomationProperties.SetAutomationId(node, "Agent_" + a.Id);
-        System.Windows.Automation.AutomationProperties.SetHelpText(node, FullText(a));      // 读屏软件也能读到“完全放开”
+        System.Windows.Automation.AutomationProperties.SetHelpText(node, OrgFocus.FullText(a));      // 读屏软件也能读到“完全放开”
         Canvas.SetLeft(node, scene.X(a));
         Canvas.SetTop(node, scene.Y(a));
         Panel.SetZIndex(node, 1);
@@ -178,7 +178,7 @@ public partial class OrgView
         {
             e.Handled = true;
             // 双击代表小项目的方框：打开那个项目的团队
-            if (e.ClickCount == 2 && scene.Via(a) is { } p) { EndDrag(null); AppEvents.RaiseShowSection(Projects.SectionOf(p)); return; }
+            if (e.ClickCount == 2 && scene.Via(a) is { } p) { EndDrag(null); var id = p.Id; Dispatcher.BeginInvoke(() => ShowTeam(id)); return; }
             // 先记下拖动状态、拿到鼠标，再选中（选中会重画画布，按下的这个方框会被换成新的）
             downAt = e.GetPosition(Surface);
             dragStarted = false;
@@ -186,6 +186,14 @@ public partial class OrgView
             grabOffset = downAt - new Point(scene.X(a), scene.Y(a));
             Surface.CaptureMouse();
             Select(a);
+        };
+        // 右键：选中它，弹出操作菜单（归类到项目、转移、添加、删除……见 OrgView.Menu.cs）
+        node.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            if (moving != null || linking != null) return;
+            Select(a);
+            ShowMenu(a);
         };
         return node;
     }
@@ -197,10 +205,13 @@ public partial class OrgView
     {
         public string Label = "";
         public Action Pick;
+        public Action Menu;
         protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer() => new NodePeer(this);
     }
 
-    sealed class NodePeer : System.Windows.Automation.Peers.FrameworkElementAutomationPeer, System.Windows.Automation.Provider.IInvokeProvider
+    /// <summary>读屏软件（和自动测试）：“按下”= 选中；“展开”= 打开右键菜单。</summary>
+    sealed class NodePeer : System.Windows.Automation.Peers.FrameworkElementAutomationPeer, System.Windows.Automation.Provider.IInvokeProvider,
+        System.Windows.Automation.Provider.IExpandCollapseProvider
     {
         public NodePeer(NodeBox owner) : base(owner) { }
         protected override System.Windows.Automation.Peers.AutomationControlType GetAutomationControlTypeCore() =>
@@ -210,8 +221,12 @@ public partial class OrgView
         protected override bool IsControlElementCore() => true;
         protected override bool IsContentElementCore() => true;
         public override object GetPattern(System.Windows.Automation.Peers.PatternInterface pattern) =>
-            pattern == System.Windows.Automation.Peers.PatternInterface.Invoke ? this : base.GetPattern(pattern);
+            pattern is System.Windows.Automation.Peers.PatternInterface.Invoke or System.Windows.Automation.Peers.PatternInterface.ExpandCollapse
+                ? this : base.GetPattern(pattern);
         public void Invoke() => Owner.Dispatcher.BeginInvoke(() => ((NodeBox)Owner).Pick?.Invoke());
+        public void Expand() => Owner.Dispatcher.BeginInvoke(() => ((NodeBox)Owner).Menu?.Invoke());
+        public void Collapse() { }
+        public System.Windows.Automation.ExpandCollapseState ExpandCollapseState => System.Windows.Automation.ExpandCollapseState.Collapsed;
     }
 
     /// <summary>方框下面的蓝色圆点：按住拖到另一个方框上，松开后选谁当谁的上级。圆点挂在方框外面，按方框本身永远是移动。</summary>
@@ -239,6 +254,14 @@ public partial class OrgView
     }
 
     void Surface_Down(object sender, MouseButtonEventArgs e) => Select(null);
+
+    /// <summary>在空白处点右键：在这里新建主体、自动排列、新建项目。</summary>
+    void Surface_RightUp(object sender, MouseButtonEventArgs e)
+    {
+        if (moving != null || linking != null || Gone) return;
+        e.Handled = true;
+        ShowCanvasMenu(e.GetPosition(Surface));
+    }
 
     void Surface_Move(object sender, MouseEventArgs e)
     {
@@ -341,19 +364,7 @@ public partial class OrgView
     }
 
     /// <summary>让 boss 当 sub 的上级（boss 为 null = 断开）。改之前记下来，可以撤销。</summary>
-    void ChangeParent(Agent sub, Agent boss)
-    {
-        if (boss != null && LinkProblem(boss, sub) is { } problem) { Tip.Text = "没有改：" + problem + "。"; return; }
-        var old = Org.Parent(sub);
-        var moved = Org.Descendants(sub).Count;
-        RememberParent(sub, boss, boss == null ? $"断开「{sub.Name}」的上级" : $"让「{boss.Name}」当「{sub.Name}」的上级");
-        Org.SetParent(sub, boss);
-        Store.Audit(sub, boss == null ? "用户取消了它的上级" : $"用户把它的上级设为「{boss.Name}」", "已生效");
-        Tip.Text = (boss == null ? $"「{sub.Name}」现在没有上级，直接对你负责。" : $"已让「{boss.Name}」当「{sub.Name}」的上级。") +
-                   (old != null && old != boss ? $"原来的上级「{old.Name}」不再管它。" : "") +
-                   (moved > 0 ? $"它下面的 {moved} 个主体跟着一起挪过去了。" : "") + "改错了可以点「撤销」。";
-        Store.Save();
-    }
+    void ChangeParent(Agent sub, Agent boss) => Tip.Text = focus.ChangeParent(sub, boss);
 
     // ───────────────────────── 按住滚轮拖动：移动整个画面 ─────────────────────────
 
@@ -405,98 +416,5 @@ public partial class OrgView
         panning = false;
         OrgScroll.ClearValue(CursorProperty);
         if (OrgScroll.IsMouseCaptured) OrgScroll.ReleaseMouseCapture();
-    }
-
-    // ───────────────────────── 撤销 ─────────────────────────
-
-    /// <summary>
-    /// 上一步改动，只记这一步自己改了什么（只能撤一步）：
-    /// 改上下级只记那一个主体原来的上级，撤销时不动任何方框的位置；
-    /// 自动排列记下排之前和排之后的位置，撤销时只把还停在排好位置上的方框挪回去，之后你手动拖过的不动。
-    /// </summary>
-    sealed class UndoStep
-    {
-        public string What = "";
-        public string SubId, OldParentId, NewParentId;                     // 改上下级：谁，原来的上级，改成了谁
-        public Dictionary<string, (double X, double Y)> Before, After;     // 自动排列
-    }
-    UndoStep undo;
-
-    void Remember(UndoStep step)
-    {
-        undo = step;
-        var what = step.What;
-        UndoBtn.Content = "撤销：" + (what.Length > 24 ? what.Substring(0, 24) + "…" : what);
-        UndoBtn.ToolTip = "撤销：" + what;
-        UndoBtn.Visibility = Visibility.Visible;
-    }
-
-    void RememberParent(Agent sub, Agent newBoss, string what) =>
-        Remember(new UndoStep { What = what, SubId = sub.Id, OldParentId = sub.ParentId ?? "", NewParentId = newBoss?.Id ?? "" });
-
-    void Forget()
-    {
-        undo = null;
-        UndoBtn.Visibility = Visibility.Collapsed;
-    }
-
-    Dictionary<string, (double X, double Y)> Positions() => new Scene(Scope).Positions();
-
-    void Undo_Click(object sender, RoutedEventArgs e)
-    {
-        var step = undo;
-        if (step == null) return;
-        Forget();
-        if (step.SubId != null) UndoParent(step);
-        else UndoArrange(step);
-        Redraw();
-        RefreshDetail();
-        Store.Save();
-    }
-
-    void UndoParent(UndoStep step)
-    {
-        var sub = Org.Find(step.SubId);
-        var oldBoss = Org.Find(step.OldParentId);
-        if (sub == null) { Tip.Text = $"没有撤销「{step.What}」：那个主体已经删掉了。"; return; }
-        if ((sub.ParentId ?? "") == step.OldParentId) { Tip.Text = $"不用撤销「{step.What}」：「{sub.Name}」的上级已经是原来的样子。"; return; }
-        // 之后又在别处（比如另一个 AI 团队方框）改过它的上级：不拿旧的一步盖掉新的改动
-        if ((sub.ParentId ?? "") != step.NewParentId) { Tip.Text = $"没有撤销「{step.What}」：「{sub.Name}」的上级之后又改过了。可以在右边的「上级」里重新选。"; return; }
-        if (step.OldParentId.Length > 0 && oldBoss == null) { Tip.Text = $"没有撤销「{step.What}」：原来的上级已经删掉了。可以在右边的「上级」里重新选。"; return; }
-        if (oldBoss != null && (oldBoss == sub || Org.Descendants(sub).Contains(oldBoss)))
-        {
-            Tip.Text = $"没有撤销「{step.What}」：「{oldBoss.Name}」现在在「{sub.Name}」下面，改回去会连成一个圈。可以在右边的「上级」里重新选。";
-            return;
-        }
-        if (oldBoss != null && LinkProblem(oldBoss, sub) is { } why) { Tip.Text = $"没有撤销「{step.What}」：{why}。"; return; }
-        Org.SetParent(sub, oldBoss);
-        Store.Audit(sub, "用户撤销了刚才的修改，" + (oldBoss == null ? "它现在没有上级" : $"上级改回「{oldBoss.Name}」"), "已生效");
-        Tip.Text = $"已撤销：{step.What}。";
-    }
-
-    void UndoArrange(UndoStep step)
-    {
-        var restored = new HashSet<Agent>();
-        var kept = 0;
-        var sc = new Scene(Scope);
-        foreach (var a in sc.Boxes)
-        {
-            if (!step.Before.TryGetValue(a.Id, out var was) || !step.After.TryGetValue(a.Id, out var put)) continue;   // 之后才新建的
-            if (sc.X(a) != put.X || sc.Y(a) != put.Y) { kept++; continue; }       // 排好之后你又拖过它：留在你拖到的地方
-            sc.Move(a, was.X, was.Y);
-            restored.Add(a);
-        }
-        // 挪回去的方框彼此不会压在一起（排之前就是这样摆的）；别的方框（新建的、你拖过的）要是被压住了，挪到旁边空地
-        var shifted = new List<string>();
-        foreach (var a in sc.Boxes.Where(a => !restored.Contains(a)).ToList())
-            if (!Org.IsFree(sc, sc.X(a), sc.Y(a), a))
-            {
-                var (x, y) = Org.FreeSpot(sc, sc.X(a), sc.Y(a), a);
-                sc.Move(a, x, y);
-                shifted.Add(a.Name);
-            }
-        Tip.Text = $"已撤销：{step.What}。" +
-                   (kept > 0 ? $"排好之后你又拖过的 {kept} 个方框留在原地。" : "") +
-                   (shifted.Count > 0 ? $"「{string.Join("」「", shifted.Take(3))}」{(shifted.Count > 3 ? "等" : "")}挪到了旁边的空位，免得压在一起。" : "");
     }
 }

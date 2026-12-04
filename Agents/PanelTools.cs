@@ -65,7 +65,7 @@ public static partial class PanelTools
             widget,
             AgentTools.P("name", "string", "新的名称或标题", false),
             AgentTools.P("icon", "string", "栏目的图标（一个表情符号）", false),
-            AgentTools.P("type", "string", "方框的种类（add_widget 用）：sticky 时间便签、note 随手记、todo 待办清单、workflow 工作流、chat AI 聊天、team AI 团队层级、server 服务器、schedule 定时任务", false),
+            AgentTools.P("type", "string", "方框的种类（add_widget 用）：sticky 时间便签、note 随手记、todo 待办清单、workflow 工作流、chat AI 聊天、projects AI 项目表、team AI 团队层级、details AI 明细、server 服务器、schedule 定时任务", false),
             AgentTools.P("col", "integer", $"左边从第几列开始（0 到 {Cols - 1}）", false),
             AgentTools.P("row", "integer", $"上边从第几行开始（0 到 {Rows - 1}）", false),
             AgentTools.P("w", "integer", "宽几列", false),

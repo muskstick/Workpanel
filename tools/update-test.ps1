@@ -1,6 +1,9 @@
 # Checks "build and switch to the new version" and "go back to the previous version" on the program page.
 #
-#   powershell -ExecutionPolicy Bypass -File tools\update-test.ps1
+#   powershell -ExecutionPolicy Bypass -File tools\update-test.ps1 [-OutsideExe]
+#
+# -OutsideExe: the layout used on the developer's own PC - the program folder (dist) holds no exe at all and
+# the app is opened by an exe one folder up that loads dist\Workpanel.dll. Switching must keep it that way.
 #
 # Works on a COPY of the program in a scratch folder with its own data folder: the real program in dist and
 # your real data are never touched. The copy builds the real source code (this folder) into its own data
@@ -9,13 +12,14 @@
 param(
   [string]$Build = (Join-Path $PSScriptRoot '..\bin\Release\net8.0-windows'),
   [string]$Out = (Join-Path $env:TEMP 'wp-update-test'),
-  [switch]$Foreground
+  [switch]$Foreground,
+  [switch]$OutsideExe
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $Foreground -and -not $env:WORKPANEL_TEST_DESKTOP) {
   . (Join-Path $PSScriptRoot 'hidden-desktop.ps1')
-  Invoke-OnHiddenDesktop $PSCommandPath "-Build '$Build' -Out '$Out'" 900
+  Invoke-OnHiddenDesktop $PSCommandPath ("-Build '$Build' -Out '$Out'" + $(if ($OutsideExe) { ' -OutsideExe' } else { '' })) 900
   exit $script:HiddenExit
 }
 
@@ -85,9 +89,27 @@ $failed = 0
 if (Test-Path $Out) { cmd /c rmdir /s /q "$Out" | Out-Null }
 $program = Join-Path $Out 'app'
 $data = Join-Path $Out 'data'
+if ($OutsideExe) { $program = Join-Path $Out 'app\dist' }
 New-Item -ItemType Directory -Force $program, $data | Out-Null
 Get-ChildItem $Build -File | Where-Object { $_.Extension -ne '.pdb' } | ForEach-Object { Copy-Item $_.FullName $program }
 $exe = Join-Path $program 'Workpanel.exe'
+if ($OutsideExe) {
+  # the exe goes one folder up and is pointed at dist\Workpanel.dll (the same change the build makes for the source folder's top level)
+  $bytes = [IO.File]::ReadAllBytes($exe)
+  $from = [Text.Encoding]::UTF8.GetBytes('Workpanel.dll' + [char]0)
+  $to = [Text.Encoding]::UTF8.GetBytes('dist\Workpanel.dll' + [char]0)
+  $at = -1
+  for ($i = 0; $i -le $bytes.Length - $from.Length -and $at -lt 0; $i++) {
+    if ($bytes[$i] -ne $from[0]) { continue }
+    $same = $true; for ($j = 1; $j -lt $from.Length; $j++) { if ($bytes[$i + $j] -ne $from[$j]) { $same = $false; break } }
+    if ($same) { $at = $i }
+  }
+  if ($at -lt 0) { throw 'could not find the program name inside Workpanel.exe' }
+  [Array]::Copy($to, 0, $bytes, $at, $to.Length)
+  Get-ChildItem $program -Filter *.exe | Remove-Item
+  $exe = Join-Path $Out 'app\Workpanel.exe'
+  [IO.File]::WriteAllBytes($exe, $bytes)
+}
 $source = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 # The copy does not sit under the source code, so it is told where the source is (the box on the program page).
@@ -127,6 +149,7 @@ try {
   Start-Sleep -Seconds 2
   $rolledDll = Hash (Join-Path $program 'Workpanel.dll')
   $keptForRedo = Hash (Join-Path $data 'updates\previous\Workpanel.dll')
+  $exesInProgram = @(Get-ChildItem $program -Filter *.exe).Count
 }
 finally {
   foreach ($p in @(Get-Process Workpanel -ErrorAction SilentlyContinue)) {
@@ -149,6 +172,7 @@ Check ($second.process.Id -ne $first.Id -and $markerKept) 'the app opened again 
 Check ($applyLog.Length -gt 0 -and -not $applyLog.Contains('exception')) 'what the switch did is written down'
 Check (@(Get-ChildItem (Join-Path $data 'updates') -Directory -Filter 'run-*' -ErrorAction SilentlyContinue).Count -le 2) 'old helper folders are cleaned up'
 Check ($rollbackShown -and $askedBack -and $secondExited -and $rolledDll -eq $originalDll -and $keptForRedo -eq $stagedDll) 'going back puts the previous program back, and keeps the newer one so it could be switched to again'
+if ($OutsideExe) { Check ($exesInProgram -eq 0) "outside exe: after switching and going back the program folder still has no exe ($exesInProgram)" }
 
 "output folder: $Out"
 if ($failed -gt 0) { throw "$failed check(s) failed" }

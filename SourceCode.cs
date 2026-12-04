@@ -47,7 +47,21 @@ public static class SourceCode
     static string BuildDir => Path.Combine(Updates, "build");
     public static string ApplyLog => Path.Combine(Updates, "apply.log");
 
-    public static bool HasPrevious => File.Exists(Path.Combine(Previous, "Workpanel.exe"));
+    public static bool HasPrevious => File.Exists(Path.Combine(Previous, "Workpanel.dll"));
+
+    /// <summary>
+    /// 程序文件夹里没有 Workpanel.exe：本机的放法是 dist 里只有程序文件，没有 exe，
+    /// 由源代码最外层的「打开工作台.exe」直接加载 dist 里的程序。
+    /// 换程序时就不往程序文件夹里放 exe，换完从外面那个 exe 重新打开。
+    /// </summary>
+    public static bool ExeOutside => !File.Exists(Path.Combine(ProgramDir, "Workpanel.exe"));
+
+    /// <summary>打开工作台用的那个 exe 在程序文件夹外面时，返回它的位置（它本身也是 AI 的禁区）；否则返回 null。</summary>
+    public static string OutsideExe =>
+        Environment.ProcessPath is { } exe && !string.Equals(Path.GetDirectoryName(exe)?.TrimEnd('\\'), ProgramDir, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(Path.GetFileName(exe), "dotnet.exe", StringComparison.OrdinalIgnoreCase)
+            ? exe
+            : null;
 
     static string Dotnet()
     {
@@ -156,9 +170,20 @@ public static class SourceCode
         var applier = Path.Combine(run, "applier");
         CopyFiles(from, incoming);              // 先复制一份：退回时 from 就是 previous，下面会被覆盖
         CopyFiles(ProgramDir, applier);
-        var psi = new ProcessStartInfo(Path.Combine(applier, "Workpanel.exe")) { UseShellExecute = false };
+        ProcessStartInfo psi;
+        if (File.Exists(Path.Combine(applier, "Workpanel.exe")))
+            psi = new ProcessStartInfo(Path.Combine(applier, "Workpanel.exe"));
+        else
+        {
+            // 程序文件夹里没有 exe（本机的放法）：用 dotnet 直接运行那份复制品
+            psi = new ProcessStartInfo(Dotnet() ?? throw new InvalidOperationException("找不到 dotnet.exe，没法启动换程序的小程序。"));
+            psi.ArgumentList.Add(Path.Combine(applier, "Workpanel.dll"));
+        }
+        psi.UseShellExecute = false;
         foreach (var arg in new[] { Updater.Switch, incoming, ProgramDir, Previous, Environment.ProcessId.ToString(), ApplyLog })
             psi.ArgumentList.Add(arg);
+        // 换完以后从哪里重新打开：exe 在程序文件夹外面时，就是外面那个
+        if (OutsideExe is { } exe) psi.ArgumentList.Add(exe);
         Process.Start(psi);
     }
 
@@ -174,7 +199,8 @@ public static class SourceCode
 
 /// <summary>
 /// 换程序的那个小程序（工作台带 --apply-update 参数启动时）。不开窗口、不读写工作台的设置，只管换文件。
-/// 参数：要换上的文件夹、程序文件夹、旧版本备份到哪里、要等它关掉的工作台进程号、记录写到哪里。
+/// 参数：要换上的文件夹、程序文件夹、旧版本备份到哪里、要等它关掉的工作台进程号、记录写到哪里，
+/// 还可以再加一个：换完从哪个 exe 重新打开（exe 不在程序文件夹里的时候）。
 /// </summary>
 public static class Updater
 {
@@ -184,6 +210,9 @@ public static class Updater
     {
         if (args.Length < 6) return 2;
         string incoming = args[1], target = args[2], previous = args[3], log = args[5];
+        var opener = args.Length > 6 && File.Exists(args[6]) ? args[6] : Path.Combine(target, "Workpanel.exe");
+        // 程序文件夹里本来没有 exe（本机的放法）：新程序里的 exe 不放进去，保持只有外面那一个
+        var noExe = !File.Exists(Path.Combine(target, "Workpanel.exe"));
         int.TryParse(args[4], out var pid);
         void Note(string text)
         {
@@ -204,22 +233,22 @@ public static class Updater
             SourceCode.CopyFiles(target, previous);
             Note($"现在的程序已备份到 {previous}");
 
-            if (!Copy(incoming, target, Note))
+            if (!Copy(incoming, target, noExe, Note))
             {
                 Note("替换没有完成，退回原来的程序。");
-                Copy(previous, target, Note);
-                Start(target, Note);
+                Copy(previous, target, noExe, Note);
+                Start(opener, target, Note);
                 return 1;
             }
             Note("新程序已换上，正在打开。");
 
             // 新版本启动不起来（很快就出错退出）：自动退回原来的
-            var started = Start(target, Note);
+            var started = Start(opener, target, Note);
             if (started != null && started.WaitForExit(20000) && started.ExitCode != 0)
             {
                 Note($"新程序启动后出错退出了（退出码 {started.ExitCode}），自动退回原来的程序。");
-                Copy(previous, target, Note);
-                Start(target, Note);
+                Copy(previous, target, noExe, Note);
+                Start(opener, target, Note);
                 return 1;
             }
             Note("完成。");
@@ -232,11 +261,12 @@ public static class Updater
         }
     }
 
-    /// <summary>把 from 里的文件逐个复制过去；文件还被占用时多试几次。</summary>
-    static bool Copy(string from, string to, Action<string> note)
+    /// <summary>把 from 里的文件逐个复制过去（noExe：exe 不复制）；文件还被占用时多试几次。</summary>
+    static bool Copy(string from, string to, bool noExe, Action<string> note)
     {
         foreach (var file in Directory.GetFiles(from))
         {
+            if (noExe && Path.GetExtension(file).Equals(".exe", StringComparison.OrdinalIgnoreCase)) continue;
             var dest = Path.Combine(to, Path.GetFileName(file));
             var done = false;
             for (var attempt = 0; attempt < 20 && !done; attempt++)
@@ -250,11 +280,11 @@ public static class Updater
         return true;
     }
 
-    static Process Start(string target, Action<string> note)
+    static Process Start(string exe, string target, Action<string> note)
     {
         try
         {
-            return Process.Start(new ProcessStartInfo(Path.Combine(target, "Workpanel.exe")) { UseShellExecute = false, WorkingDirectory = target });
+            return Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = target });
         }
         catch (Exception ex)
         {

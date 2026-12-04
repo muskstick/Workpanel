@@ -198,7 +198,9 @@ public static partial class PanelTools
         "todo" or "待办清单" or "待办" => WidgetType.Todo,
         "workflow" or "工作流" => WidgetType.Workflow,
         "chat" or "ai 聊天" or "聊天" => WidgetType.Chat,
-        "team" or "org" or "ai 团队层级" or "ai 团队" => WidgetType.Org,
+        "team" or "org" or "ai 团队层级" or "ai 团队" or "团队层级" => WidgetType.Org,
+        "projects" or "team_projects" or "ai 项目表" or "项目表" => WidgetType.OrgProjects,
+        "details" or "team_details" or "ai 明细" or "明细" => WidgetType.OrgDetail,
         "server" or "服务器" => WidgetType.Server,
         "schedule" or "定时任务" => WidgetType.Schedule,
         _ => null
@@ -249,8 +251,6 @@ public static partial class PanelTools
                 var (section, error) = FindSection(call.Str("section"));
                 if (section == null) return ToolOutcome.Fail(error, "没找到栏目");
                 if (name.Length == 0 && icon.Length == 0) return ToolOutcome.Fail("rename_section 至少要给 name 或 icon 中的一个。", "参数不完整");
-                if (section.IsProject && name.Length > 0 && name != section.Name)
-                    return ToolOutcome.Fail($"「{section.Name}」是项目的栏目，栏目名就是项目名，只能由用户在左边栏里改。图标可以改。", "不能改项目名");
                 var newName = name.Length > 0 ? name : section.Name;
                 var newIcon = icon.Length > 0 ? icon : section.Icon;
                 return Change(a, $"想修改栏目「{section.Name}」的名称或图标", $"原来：{section.Icon} {section.Name}\n改成：{newIcon} {newName}",
@@ -261,8 +261,6 @@ public static partial class PanelTools
             {
                 var (section, error) = FindSection(call.Str("section"));
                 if (section == null) return ToolOutcome.Fail(error, "没找到栏目");
-                if (section.IsProject)
-                    return ToolOutcome.Fail($"「{section.Name}」是一个项目的栏目。项目、成员和上下级只能由用户在界面上改，这个栏目不能删。", "不能删项目");
                 return Change(a, $"想删除栏目「{section.Name}」",
                     $"删除栏目 {section.Icon} {section.Name}。里面这些方框和它们的内容会一起删除：\n{Contents(section.Widgets)}\n\n（AI 主体和它们的会话不受影响。）",
                     () => sections.Remove(section), $"栏目「{section.Name}」已删除。", "已删除栏目");
@@ -314,8 +312,6 @@ public static partial class PanelTools
                     (target, error) = FindSection(call.Str("section"));
                     if (target == null) return ToolOutcome.Fail(error, "没找到栏目");
                 }
-                if (widget.Type == WidgetType.Org && target != section && (section.IsProject || target.IsProject))
-                    return ToolOutcome.Fail("项目栏目里的团队方框不能挪出去，别的团队方框也不能挪进项目栏目（团队方框显示哪个团队，跟着它所在的栏目走）。", "不能挪");
                 var (col, row, w, h) = Fit(widget.Type, call.Int("col") ?? widget.Col, call.Int("row") ?? widget.Row,
                     call.Int("w") ?? widget.W, call.Int("h") ?? widget.H);
                 if (target == section && (col, row, w, h) == (widget.Col, widget.Row, widget.W, widget.H))
@@ -338,11 +334,9 @@ public static partial class PanelTools
             {
                 var (section, widget, error) = FindWidget(call.Str("widget"));
                 if (widget == null) return ToolOutcome.Fail(error, "没找到方框");
-                if (widget.Type == WidgetType.Org && section.IsProject)
-                    return ToolOutcome.Fail($"这是项目「{section.Name}」的团队方框，只能由用户删。", "不能删");
                 return Change(a, $"想删除方框「{widget.Title}」",
                     $"删除{Named(section, widget)}。方框里的内容会一起删除：\n{Contents(new[] { widget })}" +
-                    (widget.Type is WidgetType.Chat or WidgetType.Org or WidgetType.Server ? "\n\n（AI 主体、它们的会话和服务器设置不受影响，只是不在这里显示。）" : ""),
+                    (widget.Type is WidgetType.Chat or WidgetType.Server || WidgetKinds.IsTeam(widget.Type) ? "\n\n（AI 主体、它们的会话和服务器设置不受影响，只是不在这里显示。）" : ""),
                     () => section.Widgets.Remove(widget), $"方框「{widget.Title}」已删除。", "已删除方框");
             }
 

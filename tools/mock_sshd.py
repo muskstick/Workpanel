@@ -9,7 +9,7 @@
 #   by bash inside <root folder> (bash from Git for Windows), like a command an AI asks to run.
 # - Its host key is new on every start; the SHA256 fingerprint is written to <log file>.hostkey.
 # - Every login attempt and every command is appended to <log file>, one JSON object per line.
-import base64, hashlib, json, os, shutil, socket, stat, subprocess, sys, threading, time
+import base64, hashlib, json, os, re, shutil, socket, stat, subprocess, sys, threading, time
 
 import paramiko
 from paramiko import (AUTH_FAILED, AUTH_SUCCESSFUL, OPEN_SUCCEEDED, SFTP_OK, SFTP_NO_SUCH_FILE, SFTP_PERMISSION_DENIED,
@@ -30,6 +30,20 @@ LINKS = {"/shortcut.txt": "/home/tester/.ssh/id_rsa"}
 
 lock = threading.Lock()
 cpu_samples = [0]
+
+# Bash from Git for Windows maps /tmp to the real Windows temp folder of whoever runs the test (and shares
+# that mapping between all its processes, so changing TEMP does not help). A command that looks there - the
+# security check searches /tmp, /var/tmp and /dev/shm - would walk that whole folder: slow, and none of the
+# test's business. Those paths are pointed inside <root folder> instead (where they do not exist, so the
+# search simply finds nothing, and the server's own folder listing stays as the tests expect it).
+ROOT_POSIX = "/" + ROOT[0].lower() + ROOT[2:].replace("\\", "/") if ROOT[1:2] == ":" else ROOT.replace("\\", "/")
+TEMP_DIRS = ("tmp", "var/tmp", "dev/shm")
+
+
+def keep_inside(script):
+    for d in TEMP_DIRS:
+        script = re.sub(r"(?<![\w./-])/" + re.escape(d) + r"(?![\w.-])", ROOT_POSIX + "/" + d, script)
+    return script
 
 
 def note(**entry):
@@ -122,8 +136,10 @@ def run(channel, command):
                     channel.sendall_stderr(b"cd: no such file or directory\n")
                     channel.send_exit_status(1)
                     return
-            p = subprocess.run([BASH, "-c", rest], cwd=cwd, capture_output=True, timeout=60,
-                               env=dict(os.environ, HOME=ROOT), creationflags=0x08000000)
+            # bash 自己所在的文件夹放进 PATH：从 PowerShell 启动时 PATH 里没有 Git 的 usr\bin，ls 之类的命令会找不到
+            p = subprocess.run([BASH, "-c", keep_inside(rest)], cwd=cwd, capture_output=True, timeout=60,
+                               env=dict(os.environ, HOME=ROOT, PATH=os.path.dirname(BASH) + os.pathsep + os.environ.get("PATH", "")),
+                               creationflags=0x08000000)
             if p.stdout:
                 channel.sendall(p.stdout)
             if p.stderr:

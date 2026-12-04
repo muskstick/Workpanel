@@ -1,0 +1,291 @@
+"""
+团队里的工具（和 C# 版 AgentTools.Team.cs 一样）：查看会话、把任务交给直接下级、验收 / 打回下级的汇报、申请新建下级。
+这几样不碰用户的文件，所以 Claude Code 驱动的主体也通过工作台自带的通道拿到它们。
+"""
+from wp.agents import team_util, tools_files
+from wp.core import model, store
+
+MAX_DEPTH = 4
+
+
+def _p(name, type_, description, required):
+    return name, type_, description, required
+
+
+def define(name, description, *params):
+    props, required = {}, []
+    for pname, ptype, pdesc, preq in params:
+        props[pname] = {"type": ptype, "description": pdesc}
+        if preq:
+            required.append(pname)
+    return {"name": name, "description": description, "parameters": {"type": "object", "properties": props, "required": required}}
+
+
+def team_tools(k, a):
+    tools = []
+    c = model.cfg(k)
+    if len(c.get("Agents", [])) > 1:
+        tools.append(define("list_sessions", "列出你有权查看的其他主体的会话（你的下级，以及用户额外授权给你的）。"))
+        tools.append(define("read_session", "读取另一个主体的会话记录。只能读你的下级和用户授权给你的主体；上级、同级和其他人的会话读不到。",
+                            _p("agent", "string", "对方的名称", True),
+                            _p("last", "integer", "只取最近多少条，默认 40，最多 200", False)))
+    # 能新建下级的主体，一开始可能还没有下级：先把“派活”也给它，新建之后这一轮里就能直接用
+    if team_util.children(k, a) or a.get("CanCreateSubordinates"):
+        tools.append(define("delegate_task",
+                            "把一项任务交给你的一位直接下级去做，并拿回它的结果。对方看不到你和用户的对话，所以任务描述要写完整。"
+                            "几件互不相干的事可以同时交给几位下级。下级还可以把任务再交给它自己的下级，最多往下传 " + str(MAX_DEPTH) + " 层。",
+                            _p("agent", "string", "直接下级的名称", True),
+                            _p("task", "string", "任务的完整描述：要做什么、背景、期望的结果", True)))
+    # 上级验收（用户在「团队设置」里打开的）：能派活的上级，还要能验收、打回下级的汇报
+    if c.get("RequireReview") and any(t["name"] == "delegate_task" for t in tools):
+        tools.append(define("accept_report", "验收通过一位直接下级的汇报：你检查过了，它做的这件事合格。",
+                            _p("agent", "string", "直接下级的名称", True),
+                            _p("note", "string", "给它的一句话（可以不写）", False)))
+        tools.append(define("send_back",
+                            "打回一位直接下级的汇报：它做的不合格。写清楚哪里不行、要怎么改，它会接着改（之前做过的它都记得），改完再汇报给你。"
+                            "同一件事打回的次数有上限，到了上限整件事会停下来交给用户。",
+                            _p("agent", "string", "直接下级的名称", True),
+                            _p("problems", "string", "哪里不行、要怎么改，写具体", True)))
+    if a.get("CanCreateSubordinates"):
+        tools.append(define("create_subordinate",
+                            "申请新建一个你的直接下级，用来分担任务。用户会先看到并决定是否同意。"
+                            "新下级一开始没有任何权限（只能对话、出主意）；要让它碰文件、服务器或面板，需要用户自己在「AI 团队」里给。",
+                            _p("name", "string", "下级的名称（不能和已有的主体重名）", True),
+                            _p("role", "string", "它的职责：负责什么、该怎么做事", True),
+                            _p("ai", "string", "用哪个 AI 驱动它：填「设置 → AI 接入」里已有的名称。留空就和你用同一个", False)))
+    return tools
+
+
+def _s(args, key):
+    v = (args or {}).get(key)
+    return v if isinstance(v, str) else None
+
+
+def _time(m):
+    t = model.parse_time(m.get("Time"))
+    return f"{t.month}-{t.day} {t:%H:%M}" if t else ""
+
+
+# ───────────────────────── 会话查看 ─────────────────────────
+
+def _relation(k, viewer, target):
+    if target.get("ParentId") == viewer.get("Id"):
+        return "直接下级"
+    return "下级" if team_util.sees_by_rank(k, viewer, target) else "用户授权"
+
+
+def list_sessions(k, a, args, ctx):
+    lst = team_util.viewable(k, a)
+    if not lst:
+        return tools_files.ok("除了你自己的会话，目前没有你可以查看的会话。", "没有可看的会话")
+    lines = ["你可以查看这些主体的会话："]
+    for t in lst:
+        msgs = t.get("Messages") or []
+        last = msgs[-1] if msgs else None
+        lines.append(f"- {t.get('Name', '')}（{_relation(k, a, t)}）：{len(msgs)} 条消息" + (f"，最近一条在 {_time(last)}" if last else ""))
+    return tools_files.ok("\n".join(lines) + "\n", f"{len(lst)} 个")
+
+
+def read_session(k, a, args, ctx):
+    target = team_util.by_name(k, _s(args, "agent"))
+    if target is None:
+        return tools_files.fail(f"没有名叫「{_s(args, 'agent')}」的主体。", "找不到这个主体")
+    if target is a:
+        return tools_files.fail("这是你自己的会话，内容已经在当前对话里了。", "是自己的会话")
+    if not team_util.can_view(k, a, target):
+        if team_util.parent(k, a) is target or team_util.is_in(a, team_util.descendants(k, target)):
+            why = "它是你的上级"
+        elif target.get("ParentId") == a.get("ParentId"):
+            why = "它和你是同级"
+        else:
+            why = "它不是你的下级"
+        return tools_files.fail(f"无权查看「{target.get('Name', '')}」的会话：{why}，用户也没有额外授权。如果确实需要，请告诉用户到「AI 团队」里给你授权。",
+                                "无权查看，已拒绝")
+    last = tools_files._int(args, "last")
+    count = max(1, min(200, last if last is not None else 40))
+    every = [m for m in target.get("Messages") or [] if (m.get("Content") or "").strip()]
+    shown = every[max(0, len(every) - count):]
+    name = target.get("Name", "")
+    if not shown:
+        return tools_files.ok(f"「{name}」的会话还是空的。", "会话为空")
+    lines = [f"「{name}」的会话，共 {len(every)} 条，下面是最近的 {len(shown)} 条："]
+    for m in shown:
+        role = m.get("Role")
+        who = (("用户" if not m.get("From") else f"上级 {m['From']}") if role == "user"
+               else "（操作）" if role == "tool" else name)
+        lines.append(f"[{_time(m)}] {who}：{m.get('Content', '')}")
+    return tools_files.ok("\n".join(lines) + "\n", f"读到 {len(shown)} 条")
+
+
+# ───────────────────────── 派活 ─────────────────────────
+
+def _not_child(k, a, wanted):
+    names = "、".join(c.get("Name", "") for c in team_util.children(k, a))
+    return tools_files.fail(f"「{wanted}」不是你的直接下级。你的直接下级有：{names}。", "不是直接下级")
+
+
+def review_footer(k, item):
+    """下级汇报后面跟着的那句话：请上级验收，写明打回了几次、最多几次。"""
+    c = model.cfg(k)
+    sub = model.find_agent(k, item["sub"]) or {}
+    return (f"\n\n【请验收】以上是「{sub.get('Name', '')}」的汇报。请认真检查：合格就用 accept_report 验收通过；"
+            f"不合格就用 send_back 打回，写清楚哪里不行、要怎么改。"
+            + ("" if c.get("SendBackUnlimited") else f"（这件事已经打回 {item['send_backs']} 次，最多 {c.get('SendBackLimit', 10)} 次。）"))
+
+
+def delegate(k, a, args, ctx):
+    from wp.agents import run_context, runner
+    target = team_util.by_name(k, _s(args, "agent"))
+    if target is None or target.get("ParentId") != a.get("Id"):
+        return _not_child(k, a, _s(args, "agent"))
+    if ctx.depth >= MAX_DEPTH:
+        return tools_files.fail("任务已经转了太多层，请自己完成或把结果报给上级。", "层级过深")
+    name = target.get("Name", "")
+    if model.is_busy(k, target.get("Id")):
+        return tools_files.fail(f"「{name}」正在处理别的任务，请稍后再交给它，或换一位下级。", "对方正忙")
+    review = ctx.job.review
+    last = ctx.job.last(a.get("Id"), target.get("Id"))
+    if review and last is not None and last["awaiting"]:
+        return tools_files.fail(f"「{name}」上一次的汇报你还没有验收：先用 accept_report 验收通过，或用 send_back 打回，再交新的任务给它。",
+                                "上一次还没验收")
+    try:
+        reply = runner.run_and_wait(k, target["Id"], _s(args, "task"), from_agent=a, ctx=ctx)
+    except Exception as e:
+        if run_context.is_stop(e) or ctx.cancel.is_set():
+            raise
+        return tools_files.fail(f"「{name}」没能完成：{e}", "对方出错了")
+    text = reply if (reply or "").strip() else "（对方没有给出文字结果）"
+    if not review:
+        return tools_files.ok(text, f"「{name}」已完成")
+    item = ctx.job.add(a["Id"], target["Id"], _s(args, "task"))
+    return tools_files.ok(text + review_footer(k, item), f"「{name}」已汇报，等你验收")
+
+
+def _reviewable(k, a, args, ctx):
+    """验收前的检查：对方是不是直接下级、有没有等着验收的汇报。返回 (下级, 那一项, 问题)。"""
+    if not ctx.job.review:
+        return None, None, tools_files.fail("这件事不要求上级验收（用户关掉了，或者是开始之后才打开的）。", "未打开")
+    target = team_util.by_name(k, _s(args, "agent"))
+    if target is None or target.get("ParentId") != a.get("Id"):
+        return None, None, _not_child(k, a, _s(args, "agent"))
+    item = ctx.job.last(a["Id"], target["Id"])
+    if item is None or not item["awaiting"]:
+        return target, None, tools_files.fail(
+            f"「{target.get('Name', '')}」现在没有等你验收的汇报。验收、打回只能用在它交回来、你还没处理的汇报上；要交新的任务请用 delegate_task。",
+            "没有待验收的汇报")
+    return target, item, None
+
+
+def accept_report(k, a, args, ctx):
+    target, item, problem = _reviewable(k, a, args, ctx)
+    if problem is not None:
+        return problem
+    item["awaiting"] = False
+    note = (_s(args, "note") or "").strip()
+    target.setdefault("Messages", []).append(model.new_message(
+        "tool", AiName=target.get("Name", ""),
+        Content=f"✓ 上级「{a.get('Name', '')}」验收通过了这件事" + ("：" + tools_files.clip(note, 200) if note else "")))
+    k.bus.emit("messages-changed", target.get("Id"))
+    return tools_files.ok(f"已验收通过「{target.get('Name', '')}」的汇报。", "已验收通过")
+
+
+def send_back(k, a, args, ctx):
+    """打回：下级带着问题接着改（它记得之前做过的），改完再汇报。打回的次数到了用户定的上限，整件事停下来交给用户。"""
+    from wp.agents import run_context, runner
+    target, item, problem = _reviewable(k, a, args, ctx)
+    if problem is not None:
+        return problem
+    if ctx.depth >= MAX_DEPTH:
+        return tools_files.fail("任务已经转了太多层，请自己完成或把结果报给上级。", "层级过深")
+    name = target.get("Name", "")
+    if model.is_busy(k, target.get("Id")):
+        return tools_files.fail(f"「{name}」正在处理别的任务，请稍后再打回。", "对方正忙")
+    c = model.cfg(k)
+    limit = int(c.get("SendBackLimit") or 0)
+    if not c.get("SendBackUnlimited") and item["send_backs"] >= limit:
+        ctx.job.halt(f"「{a.get('Name', '')}」交给「{name}」的事" +
+                     ("不合格，你定的是不合格就停下来问你" if item["send_backs"] == 0
+                      else f"已经打回了 {item['send_backs']} 次还不合格，到了你定的上限（{limit} 次）"))
+        return tools_files.fail("这件事打回的次数到了用户定的上限，工作台让整件事先停下来，交给用户决定。", "到了打回上限")
+
+    n = item["send_backs"] + 1
+    text = (f"【打回重做，第 {n} 次】你上一次的汇报没有通过检查。问题：\n{(_s(args, 'problems') or '').strip()}\n\n"
+            f"原来的任务：\n{tools_files.clip(item['task'], 1500)}\n\n请按上面的问题改好，再把结果汇报上来。")
+    item["awaiting"] = False
+    try:
+        reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx)
+    except Exception as e:
+        if run_context.is_stop(e) or ctx.cancel.is_set():
+            item["awaiting"] = True     # 改到一半被打断了：上一次的汇报照旧等着验收，不能就这么算了
+            raise
+        item["send_backs"] = n
+        item["awaiting"] = True         # 上一次的汇报还在：可以再打回，也可以验收
+        return tools_files.fail(f"「{name}」没能改完：{e}", "对方出错了")
+    item["send_backs"] = n
+    item["awaiting"] = True
+    return tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）") + review_footer(k, item),
+                          f"「{name}」改好后又汇报了，等你验收")
+
+
+# ───────────────────────── 新建下级 ─────────────────────────
+
+def create_subordinate(k, a, args, ctx):
+    """
+    申请新建一个直接下级。用户同意了才建；新下级挂在申请者下面，一开始没有任何权限，
+    也不会被授权再去新建下级——这些都只能由用户在「AI 团队」里给，主体没法借新建下级来给自己多开权限。
+    """
+    if not a.get("CanCreateSubordinates"):
+        return tools_files.fail("用户没有允许你新建下级。如确实需要，请让用户在「AI 团队」里打开这一项。", "未授权")
+    name = (_s(args, "name") or "").strip()
+    role = (_s(args, "role") or "").strip()
+    if not name or not role:
+        return tools_files.fail("需要 name（名称）和 role（职责）。", "参数不完整")
+    if len(name) > 40:
+        return tools_files.fail("名称太长了，请控制在 40 个字以内。", "名称太长")
+    if team_util.by_name(k, name) is not None:
+        return tools_files.fail(f"已经有一个叫「{name}」的主体了，请换个名称。", "重名")
+
+    ais = model.cfg(k).get("Ais", [])
+    wanted = (_s(args, "ai") or "").strip()
+    if wanted:
+        ai = next((x for x in ais if (x.get("Name") or "").strip().lower() == wanted.lower()), None)
+        if ai is None:
+            have = "、".join("「" + x.get("Name", "") + "」" for x in ais)
+            return tools_files.fail(f"「设置 → AI 接入」里没有叫「{wanted}」的 AI。已有的：{have}。", "没有这个 AI")
+    else:
+        ai = model.find_ai(k, a.get("AiId"))
+    ai_text = "跟随默认 AI" if ai is None else ai.get("Name", "")
+    ai_id = ai["Id"] if wanted else (a.get("AiId") or "")
+    project = team_util.project_of(k, a)
+    work_dir = team_util.default_work_dir(k, project, ai_id)
+    detail = (f"名称：{name}\n职责：{role}\n由哪个 AI 驱动：{ai_text}（用它的额度）\n上级：「{a.get('Name', '')}」（就是提出申请的这个主体）\n"
+              + (f"所属项目：「{team_util.path_name(k, project)}」" + (f"，工作目录先填项目文件夹 {work_dir}（还没有文件权限）" if work_dir else "") + "\n"
+                 if project is not None else "")
+              + "\n新下级一开始没有任何权限：不能碰文件、服务器和面板，也不能再新建下级，只能对话、出主意。"
+              + f"「{a.get('Name', '')}」可以把任务交给它。要给它开权限，请到「AI 团队」里设置。")
+    cancel = ctx.cancel if ctx is not None else None
+    if not tools_files.confirm(k, a, f"想新建一个下级「{name}」", detail, cancel):
+        if cancel is not None and cancel.is_set():
+            return tools_files.abandoned()
+        return tools_files.fail("用户没有同意新建这个下级。请不要重试，先问问用户想怎么安排。", "用户已拒绝")
+
+    # 新下级和上级在同一个项目里，放在上级下面一块空地上
+    x, y = team_util.spot_for_new_child(k, a)
+    agent = model.new_agent(name, Role=role, AiId=ai_id, ParentId=a["Id"], X=float(x), Y=float(y),
+                            ProjectId=a.get("ProjectId") or "", WorkDir=work_dir)
+    if work_dir:
+        agent["WorkDirFromProject"] = True
+
+    def add():
+        model.cfg(k)["Agents"].append(agent)
+    _on_ui(k, add)
+    store.audit(k, a, f"经用户同意新建了下级「{name}」（{ai_text}）", "已生效")
+    store.save(k)
+    k.bus.emit("agents-changed")
+    return tools_files.ok(f"已新建你的下级「{name}」，由 {ai_text} 驱动。它现在只能对话；要它碰文件、服务器或面板，请告诉用户到「AI 团队」里给它开权限。"
+                          "可以用 delegate_task 把任务交给它。", "已新建下级")
+
+
+def _on_ui(k, fn):
+    from wp.agents import tools
+    return tools.on_ui(k, fn)

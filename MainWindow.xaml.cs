@@ -1,5 +1,8 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using Workpanel.Views;
 
@@ -92,7 +95,6 @@ public partial class MainWindow : Window
         TitleText.Visibility = Visibility.Collapsed;
         SettingsBtn.Background = Brushes.Transparent;
 
-        DeleteBtn.Content = s.IsProject ? "删除项目…" : "删除栏目";
         var board = BoardOf(s);
         SetEditing(board.Editing);
         Host.Content = board;
@@ -162,7 +164,6 @@ public partial class MainWindow : Window
     {
         var dialog = new NewSectionDialog { Owner = this };
         if (dialog.ShowDialog() != true) return;
-        if (dialog.WantsProject) { NewProject("", dialog.ProjectName); return; }
         Store.Config.Sections.Add(dialog.Result);
         Nav.SelectedItem = dialog.Result;
         if (dialog.Result.Widgets.Count == 0) SetEditing(true);
@@ -171,30 +172,10 @@ public partial class MainWindow : Window
 
     void Delete_Click(object sender, RoutedEventArgs e) => DeleteSection(current);
 
-    /// <summary>新建一个项目（parentId = 放进哪个大项目，"" = 最上层），建好后切到它的栏目。</summary>
-    void NewProject(string parentId, string name = "")
-    {
-        var dialog = new ProjectDialog(parentId, name) { Owner = this };
-        if (dialog.ShowDialog() == true && dialog.Result != null) Nav.SelectedItem = dialog.Result;
-    }
-
-    /// <summary>删除项目：成员回到上一层（会话、权限都留着），小项目挪到上一层，栏目删掉。</summary>
-    void DeleteProject(Section s)
-    {
-        if (Projects.Find(s?.ProjectId) is not { } p) return;
-        if (MessageBox.Show(this, Projects.DeleteQuestion(p), "删除项目",
-                MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-        try { Projects.Delete(p); }
-        catch (InvalidOperationException ex)
-        {
-            MessageBox.Show(this, "没有删：" + ex.Message, "删除项目", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-    }
-
+    /// <summary>删除栏目：只删这个栏目和它的方框。项目不跟栏目走（项目在「AI 团队」的项目表里管），删栏目不会删掉项目。</summary>
     void DeleteSection(Section s)
     {
         if (s == null) return;
-        if (s.IsProject) { DeleteProject(s); return; }      // 项目的栏目跟着项目走：删栏目就是删项目（会先问清楚）
         var answer = MessageBox.Show(this,
             $"确定删除栏目「{s.Name}」吗？里面所有方框的内容会一起删除，无法恢复。\n\n（AI 主体和它们的会话不受影响。）",
             "删除栏目", MessageBoxButton.OKCancel, MessageBoxImage.Warning);
@@ -235,82 +216,72 @@ public partial class MainWindow : Window
 
     // ───────────────────────── 左侧栏的右键菜单 ─────────────────────────
 
-    /// <summary>右键菜单是在哪个栏目上弹出来的（子菜单里的项也一样往上找）。</summary>
-    static Section SectionOf(object sender)
+    /// <summary>
+    /// 在栏目上点右键（或选中后按菜单键）：给这个栏目现做一份菜单，每一项点下去作用在哪个栏目在做的时候就定好了。
+    /// （以前所有栏目共用一份菜单，只有第一次打开时对。）
+    /// </summary>
+    void NavItem_ContextMenuOpening(object sender, ContextMenuEventArgs e)
     {
-        var x = sender as DependencyObject;
-        while (x is MenuItem m) x = m.Parent;
-        return (x as ContextMenu)?.PlacementTarget is FrameworkElement item ? item.DataContext as Section : null;
+        if (sender is not ListBoxItem item || item.DataContext is not Section s) return;
+        e.Handled = true;
+        var menu = SectionMenu(s);
+        menu.PlacementTarget = item;
+        // 用鼠标打开的跟着鼠标；用键盘打开的（坐标是 -1）放在这一项下面
+        menu.Placement = e.CursorLeft < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint;
+        menu.IsOpen = true;
     }
 
-    /// <summary>右键菜单打开时：项目的栏目多几项（新建小项目、挪到…、删除项目），普通栏目照旧。</summary>
-    void SectionMenu_Opened(object sender, RoutedEventArgs e)
+    ContextMenu SectionMenu(Section s)
     {
-        if (sender is not ContextMenu menu || (menu.PlacementTarget as FrameworkElement)?.DataContext is not Section s) return;
-        var p = Projects.Find(s.ProjectId);
-        foreach (var item in menu.Items.OfType<FrameworkElement>())
+        var menu = new ContextMenu();
+        AutomationProperties.SetAutomationId(menu, "SectionMenu");
+        // 点了哪一项都把整个菜单关掉（不是用鼠标点的时候菜单不会自己关）
+        menu.AddHandler(MenuItem.ClickEvent, new RoutedEventHandler((_, e) =>
         {
-            var tag = item.Tag as string;
-            if (tag == null) continue;
-            item.Visibility = (tag.StartsWith("project") ? p != null : p == null) ? Visibility.Visible : Visibility.Collapsed;
-            if (tag != "project-move" || item is not MenuItem move || p == null) continue;
-
-            // “挪到…”：最上层，或者别的项目里面（不能挪进它自己和它下面的小项目）
-            move.Items.Clear();
-            var below = Projects.Descendants(p);
-            var places = new List<(string Id, string Name)> { ("", "最上层（由总监管）") };
-            places.AddRange(Projects.TreeOrder().Where(x => x != p && !below.Contains(x)).Select(x => (x.Id, "「" + Projects.PathName(x) + "」里面")));
-            foreach (var (id, name) in places)
-            {
-                var choice = new MenuItem { Header = name, IsEnabled = id != p.ParentProjectId };
-                choice.Click += (_, _) => MoveProject(p, id);
-                move.Items.Add(choice);
-            }
-        }
+            if (e.OriginalSource is MenuItem { HasItems: false }) menu.IsOpen = false;
+        }), handledEventsToo: true);
+        menu.Items.Add(MenuEntry("重命名", "SectionMenuRename", () => Rename(s)));
+        menu.Items.Add(MenuEntry("上移", "SectionMenuUp", () => MoveSection(s, -1)));
+        menu.Items.Add(MenuEntry("下移", "SectionMenuDown", () => MoveSection(s, 1)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(MenuEntry("删除栏目", "SectionMenuDelete", () => DeleteSection(s)));
+        return menu;
     }
 
-    void MoveProject(Project p, string parentId)
+    MenuItem MenuEntry(string header, string id, Action click)
     {
-        var target = Projects.Find(parentId);
-        var newBoss = target == null ? Projects.Director : Projects.Lead(target);
-        var lead = Projects.Lead(p);
-        if (MessageBox.Show(this,
-                $"确定把项目「{p.Name}」（连同它的团队和小项目）挪到{(target == null ? "最上层" : $"「{target.Name}」里面")}吗？\n\n" +
-                (lead == null ? "" : newBoss != null
-                    ? $"挪过去以后，总管「{lead.Name}」向「{newBoss.Name}」汇报：「{newBoss.Name}」可以把任务派给它、看它（和它下面的人）的会话。"
-                    : $"挪过去以后，总管「{lead.Name}」直接对你负责。") + "\n\n权限都不变。",
-                "挪动项目", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
-        try { Projects.MoveProject(p, parentId); }
-        catch (InvalidOperationException ex)
-        {
-            MessageBox.Show(this, "没有挪：" + ex.Message, "挪动项目", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
+        var item = new MenuItem { Header = header.Replace("_", "__") };       // 名字里的下划线照原样显示
+        AutomationProperties.SetName(item, header);
+        AutomationProperties.SetAutomationId(item, id);
+        // 等菜单关掉再做：确认框、换栏目都不在菜单自己的事件里弹
+        if (click != null) item.Click += (_, _) => Dispatcher.BeginInvoke(click);
+        return item;
     }
 
-    void MenuNewSub_Click(object sender, RoutedEventArgs e)
+    /// <summary>选中左边栏的某个栏目时按 Delete：和右键里的删除一样，先问清楚再删。</summary>
+    void Nav_KeyDown(object sender, KeyEventArgs e)
     {
-        if (SectionOf(sender) is { IsProject: true } s) NewProject(s.ProjectId);
+        if (e.Key != Key.Delete || Nav.SelectedItem is not Section s) return;
+        e.Handled = true;
+        DeleteSection(s);
     }
 
-    void MenuDeleteProject_Click(object sender, RoutedEventArgs e) => DeleteProject(SectionOf(sender));
-
-    void MenuRename_Click(object sender, RoutedEventArgs e)
+    void Rename(Section s)
     {
-        if (SectionOf(sender) is not { } s) return;
+        if (!Store.Config.Sections.Contains(s)) return;
         Nav.SelectedItem = s;
         // 名称就在右上方的标题里直接改：把光标放过去并全选
         Dispatcher.BeginInvoke(() => { TitleBox.Focus(); TitleBox.SelectAll(); });
     }
 
-    void MenuUp_Click(object sender, RoutedEventArgs e) => MoveSection(SectionOf(sender), -1);
-    void MenuDown_Click(object sender, RoutedEventArgs e) => MoveSection(SectionOf(sender), 1);
-    void MenuDelete_Click(object sender, RoutedEventArgs e) => DeleteSection(SectionOf(sender));
-
-    /// <summary>上移 / 下移：项目连同它的小项目整块挪，小项目只在同一个大项目里面挪（没有项目时和以前一样一格一格挪）。</summary>
+    /// <summary>上移 / 下移一格。</summary>
     void MoveSection(Section s, int offset)
     {
-        if (s == null || !Store.Config.Sections.Contains(s)) return;
-        Projects.MoveBlock(s, offset);
+        var sections = Store.Config.Sections;
+        var i = s == null ? -1 : sections.IndexOf(s);
+        var j = i + offset;
+        if (i < 0 || j < 0 || j >= sections.Count) return;
+        sections.Move(i, j);
         Store.Save();
     }
 

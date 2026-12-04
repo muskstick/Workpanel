@@ -7,7 +7,7 @@
         FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
     <StackPanel Margin="22,16,22,20">
         <TextBlock TextWrapping="Wrap" Foreground="{StaticResource SubBrush}" FontSize="12"
-                   Text="每个项目是一个独立的 AI 团队：一位总管带着成员干活，左边栏单独一个栏目。项目里还能再放小项目。"/>
+                   Text="每个项目是一个独立的 AI 团队：一位总管带着成员干活，在「AI 团队」的项目表里点它就能看它的团队。项目里还能再放小项目。"/>
 
         <TextBlock Text="项目名称" Style="{StaticResource FieldLabel}"/>
         <TextBox x:Name="NameBox" AutomationProperties.AutomationId="ProjName" TextChanged="Name_Changed" MaxLength="40"/>
