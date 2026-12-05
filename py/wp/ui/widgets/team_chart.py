@@ -265,7 +265,7 @@ class OrgView(QtWidgets.QWidget):
 
     def zoom_to_fit(self):
         """把这张图上所有的方框都放进看得见的区域（最大放到 100%）。"""
-        boxes = self.surface.scene.boxes
+        boxes = self.surface.scene.items()          # 主体的方框和项目方框
         if not boxes:
             self.set_zoom(1.0)
             return

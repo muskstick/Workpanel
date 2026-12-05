@@ -132,15 +132,17 @@ def send(k, agent_id, text, from_name="", attachments=None):
     return None
 
 
-def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None):
+def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False):
     """
-    在调用的线程里让它做完这一轮，返回结果文字（派活、定时任务、工作流用）。
+    在调用的线程里让它做完这一轮，返回结果文字（派活、定时任务、工作流、同事商量用）。
     from_agent：把任务交下来的上级（dict）；ctx：上级那一轮的 RunContext（交给下级时）；cancel：外面的停止开关（threading.Event）。
+    peer：同事找它商量（ask_peer）——from_name 是同事的名字，text 自己写明了是谁、什么事，不再当成“上级交给你的任务”。
     """
     agent = model.find_agent(k, agent_id)
     if agent is None:
         raise ValueError("找不到这个主体（可能已经被删除了）。")
     live = _begin(k, agent, ctx, cancel)
+    live.peer = bool(peer)
     return _execute(k, agent, text, from_agent, from_name or "", live)
 
 
@@ -280,7 +282,7 @@ def _history(agent):
     for m in msgs:
         role = m.get("Role")
         content = m.get("Content") or ""
-        if role == "user" and m.get("From"):
+        if role == "user" and m.get("From") and not m.get("Peer"):
             content = f"【上级「{m['From']}」交给你的任务】\n{content}"
         atts = m.get("Attachments") if role == "user" else None
         if atts:
@@ -314,9 +316,12 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
         raise ai_client.AiError("还没有可用的 AI，请先到「设置」里绑定一个。")
     from_label = (from_agent or {}).get("Name") or from_name or ""
     ctx.from_agent = from_agent
+    ctx.peer = bool(getattr(live, "peer", False))
     atts = list(getattr(live, "attachments", None) or [])
     ctx.attachments = atts          # 外部智能体（Claude Code、ACP）从这里拿用户附上的文件、图片
     extra = {"Attachments": atts} if atts else {}
+    if ctx.peer:
+        extra["Peer"] = True        # 同事找它商量：话里已经写明了，显示和以后的轮次都不当成上级交代的任务
     add_message(k, agent, model.new_message("user", text, From=from_label, **extra))
 
     # 由外部智能体（如 DSH、Claude Code）驱动的主体：整轮工作都在对方那边完成，这里只负责递话和把关。
@@ -511,7 +516,8 @@ def _external(k, agent, ai, text, from_label, ctx, live):
         raise ai_client.AiError(f"「{ai.get('Name', '')}」是{'Claude Code' if claude else '外部智能体'}，这种接入还没有搬到新版里，暂时用不了。")
     from_agent = ctx.from_agent
     # 交下来的是一个主体：对方自己在话前面写清楚是谁交代的；只有名字（不是主体）时在这里写上
-    prompt = f"【上级「{from_label}」交给你的任务】\n{text}" if from_label and from_agent is None else text
+    prompt = (f"【上级「{from_label}」交给你的任务】\n{text}" if from_label and from_agent is None and not getattr(ctx, "peer", False)
+              else text)
     name = agent.get("Name", "")
     bubble = [None]
     last_status = [None]
@@ -633,14 +639,20 @@ def team_note(k, agent, prefix=""):
                      "写清楚哪里不行、要怎么改，它会接着改完再汇报。交出去的每一件事都验收通过了才算做完，然后再给出你的最终答复。"
                      + ("" if c.get("SendBackUnlimited") else f"同一件事最多打回 {c.get('SendBackLimit', 10)} 次，再不合格整件事会停下来交给用户。"))
     project = team_util.project_of(k, agent)
+    led = team_util.led_by(k, agent)
     if project is not None:
-        led = team_util.led_by(k, agent)
         lines.append(f"你是项目「{team_util.path_name(k, project)}」的总管。" if led is project
                      else f"你在项目「{team_util.path_name(k, project)}」里。")
     elif team_util.is_director(k, agent):
         lines.append("你是总监，最上层各个项目的总管都向你汇报。")
+    if led is not None and led is not project:          # 从所在的这一层接管了下面一个项目
+        lines.append(f"你同时是项目「{team_util.path_name(k, led)}」的总管：那个项目里直接归你管的成员都在上面的直接下级里。")
     if "create_subordinate" in team:
         lines.append(f"需要帮手而现有的下级不合适时，可以用 {prefix}create_subordinate 申请新建一个下级（用户会先确认；新下级一开始没有任何权限）。别为了小事就新建。")
+    if "ask_peer" in team:
+        names = "、".join(f"「{x.get('Name', '')}」" for x in tools_team.peers(k, agent))
+        lines.append(f"用户允许你直接找这些同事商量：{names}（用 {prefix}ask_peer，把话发给对方、等它回复）。它们不是你的下级：可以请教、对口径、请它看看你的东西，"
+                     "但不能给它们派活，也不需要验收；它们看不到你和用户的对话，背景要写清楚。别为了小事来回找。")
     if "read_session" in team:
         viewable = team_util.viewable(k, agent)
         lines.append(f"会话是相互隔离的。除了自己的，你只能查看这些主体的会话：{'、'.join('「' + v.get('Name', '') + '」' for v in viewable)}"

@@ -108,13 +108,18 @@ def sees_by_rank(k, viewer, target) -> bool:
 def can_view(k, viewer, target) -> bool:
     """
     会话可见规则：自己的永远可见；下级的可见；其余（上级、同级、别的分支）一律不可见，
-    除非用户明确给过授权（ExtraViewIds）。
+    除非用户明确给过授权（ExtraViewIds）——而且只在同一个大项目里算数（大项目之间互相隔离，见 projects.same_team）。
     """
     if viewer is None or target is None:
         return False
     if same(viewer, target):
         return True
-    return sees_by_rank(k, viewer, target) or _id(target) in (viewer.get("ExtraViewIds") or [])
+    if sees_by_rank(k, viewer, target):
+        return True
+    if _id(target) not in (viewer.get("ExtraViewIds") or []):
+        return False
+    from wp.agents import projects
+    return projects.same_team(k, viewer, target)
 
 
 def viewable(k, viewer):
@@ -153,9 +158,10 @@ def remove(k, a):
     for c in children(k, a):
         c["ParentId"] = a.get("ParentId") or ""
     for other in _agents(k):
-        ids = other.get("ExtraViewIds") or []
-        if _id(a) in ids:
-            other["ExtraViewIds"] = [x for x in ids if x != _id(a)]
+        for key in ("ExtraViewIds", "TalkIds"):
+            ids = other.get(key) or []
+            if _id(a) in ids:
+                other[key] = [x for x in ids if x != _id(a)]
     agents = _agents(k)
     for i, x in enumerate(agents):
         if x is a:
@@ -169,9 +175,14 @@ def remove(k, a):
 class Scene:
     """
     一张 AI 团队画布上画哪些方框、各自在哪。scope：画布属于哪个项目（"" = 没放进项目的主体和最外层的项目）。
-    画布上有：属于这一层的主体，加上直接放在这一层里的小项目的总管（代表整个小项目，位置记在项目上，
-    因为同一位总管在自己项目的画布上还有一个位置，两张画布各排各的，互不打乱）。
-    只是临时算出来的一张图（每次重画都重新算），不存任何东西。
+    画布上有：
+    · 属于这一层的主体；
+    · 直接放在这一层里、总管住在里面的小项目：画它的总管，代表整个小项目（via；位置记在项目上，
+      因为同一位总管在自己项目的画布上还有一个位置，两张画布各排各的，互不打乱）；
+    · 直接放在这一层里、总管住在这一层的小项目（用户让这一层的某个主体「接管」的）：总管已经有它自己的方框，
+      项目另画一个项目方框（self.projects，是项目本身、不是主体；位置记在项目的 X / Y），挂在总管下面；
+    · 这一层本身是一个项目、它的总管住在外面时：那位总管也画在这里，在最上面（lead_in；位置记在项目的 LeadX / LeadY）。
+    只是临时算出来的一张图（每次重画都重新算），不存任何东西（除了第一次补上 LeadX / LeadY）。
     """
 
     def __init__(self, k, scope=""):
@@ -179,8 +190,21 @@ class Scene:
         self.k = k
         self.scope = scope or ""
         self.boxes = []
+        self.projects = []
         self._via = {}
+        self._lead_in = {}
+        here = projects.find(k, self.scope) if self.scope else None
+        out = projects.outside_lead(k, here) if here is not None else None
+        placed = True
+        if out is not None:
+            placed = "LeadX" in here and "LeadY" in here
+            here.setdefault("LeadX", float(MARGIN))
+            here.setdefault("LeadY", float(MARGIN))
+            self.boxes.append(out)
+            self._lead_in[id(out)] = here
         for a in _agents(k):
+            if a is out:
+                continue
             if (a.get("ProjectId") or "") == self.scope:
                 self.boxes.append(a)
                 continue
@@ -188,35 +212,65 @@ class Scene:
             if p is not None and (p.get("ParentProjectId") or "") == self.scope and p.get("Id") == a.get("ProjectId"):
                 self.boxes.append(a)
                 self._via[id(a)] = p
+        self.projects = [p for p in projects.children(k, here) if projects.outside_lead(k, p) is not None]
         self._ids = {id(a) for a in self.boxes}
+        self._pids = {id(p) for p in self.projects}
+        # 住在外面的总管在这张画布上还没有位置：左上角被占了就找旁边的空地（不压住别的方框）
+        if not placed and not is_free(self, MARGIN, MARGIN, out):
+            here["LeadX"], here["LeadY"] = free_spot(self, MARGIN, MARGIN, out)
 
     def has(self, a) -> bool:
         return a is not None and id(a) in self._ids
+
+    def is_project(self, x) -> bool:
+        """x 是这张画布上的一个项目方框（项目本身，不是主体）。"""
+        return x is not None and id(x) in self._pids
+
+    def items(self):
+        """画布上占地方的全部东西：主体的方框和项目方框（排列、找空位、算画布大小用）。"""
+        return self.boxes + self.projects
 
     def via(self, a):
         """这个方框代表放在这一层里的一个小项目（它是那个项目的总管）；不是的话为 None。"""
         return self._via.get(id(a)) if a is not None else None
 
-    def x(self, a) -> float:
+    def lead_in(self, a):
+        """a 是这一层这个项目住在外面的总管（从外面画进来的）：返回这个项目；不是的话为 None。"""
+        return self._lead_in.get(id(a)) if a is not None else None
+
+    def _spot(self, a):
+        """a 在这张画布上的位置记在哪个 dict 的哪两个键上。"""
         p = self.via(a)
-        return float((p if p is not None else a).get("X") or 0)
+        if p is not None:
+            return p, "X", "Y"
+        q = self.lead_in(a)
+        if q is not None:
+            return q, "LeadX", "LeadY"
+        return a, "X", "Y"          # 主体自己，或者项目方框（项目自己的 X / Y）
+
+    def x(self, a) -> float:
+        d, kx, _ky = self._spot(a)
+        return float(d.get(kx) or 0)
 
     def y(self, a) -> float:
-        p = self.via(a)
-        return float((p if p is not None else a).get("Y") or 0)
+        d, _kx, ky = self._spot(a)
+        return float(d.get(ky) or 0)
 
     def move(self, a, x, y):
-        p = self.via(a)
-        target = p if p is not None else a
-        target["X"], target["Y"] = float(x), float(y)
+        d, kx, ky = self._spot(a)
+        d[kx], d[ky] = float(x), float(y)
 
     def parent_in(self, a):
-        """a 的上级在不在这张画布上；在的话返回它，不在（或没有上级）返回 None。"""
+        """a 的上级在不在这张画布上；在的话返回它，不在（或没有上级）返回 None。项目方框的“上级”是它的总管。"""
+        if self.is_project(a):
+            from wp.agents import projects
+            ld = projects.lead(self.k, a)
+            return ld if self.has(ld) else None
         p = parent(self.k, a)
         return p if p is not None and self.has(p) and p is not a else None
 
     def positions(self) -> dict:
-        return {a.get("Id") or "": (self.x(a), self.y(a)) for a in self.boxes}
+        return {a.get("Id") or "": (self.x(a), self.y(a)) for a in self.items()}
 
 
 # ───────────────────────── 自动排列、找空位 ─────────────────────────
@@ -229,7 +283,7 @@ def auto_arrange(scene, view_w=0.0, view_h=0.0):
     只排这张画布上的方框；上级不在这张画布上的（项目的总管）当作树根。
     view_w / view_h：画布看得见的大小（不知道传 0）。放得下时整体居中；放不下时把间距收紧一些，尽量少滚动。
     """
-    all_ = list(scene.boxes)
+    all_ = list(scene.items())
     if not all_:
         return
     order = {id(a): i for i, a in enumerate(all_)}
@@ -347,7 +401,7 @@ def is_free(scene, x, y, except_=None, pad=16.0) -> bool:
     """在这张画布的 (x, y) 放一个方框会不会压到别的方框（四周至少留 pad）。"""
     if x < 0 or y < 0:
         return False
-    for o in scene.boxes:
+    for o in scene.items():
         if except_ is not None and o is except_:
             continue
         ox, oy = scene.x(o), scene.y(o)
@@ -377,7 +431,7 @@ def free_spot(scene, want_x, want_y, except_=None, within=None):
             y += fine
 
     step_x, step_row = NODE_W + 30, 110.0
-    others = scene.boxes
+    others = scene.items()
     max_x = max(CANVAS_W, max((scene.x(o) + NODE_W for o in others), default=0)) - NODE_W - 10
     want_x = min(max(want_x, 10.0), max_x)
     want_y = max(10.0, want_y)
@@ -398,7 +452,7 @@ def free_spot(scene, want_x, want_y, except_=None, within=None):
 
 def spot_for_new_child(scene, boss, except_=None):
     """新下级在这张画布上放在哪：上级下面一层；已经有下级就接在最右边那个的右边；被占了就近找空位。"""
-    lst = [a for a in scene.boxes if a is not except_ and scene.parent_in(a) is boss]
+    lst = [a for a in scene.items() if a is not except_ and scene.parent_in(a) is boss]
     x = scene.x(boss) if not lst else max(scene.x(a) for a in lst) + NODE_W + 40
     y = scene.y(boss) + 130 if not lst else min(scene.y(a) for a in lst)
     return free_spot(scene, x, y, except_)

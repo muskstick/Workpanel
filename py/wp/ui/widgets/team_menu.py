@@ -2,7 +2,8 @@
 AI 团队层级的右键菜单（和 C# 版 Views/OrgView.Menu.cs 一样）。
 
 对着一个方框点右键：添加（下级、同级、复制）、归类到项目（连同下级 / 只挪它自己）、归纳（以它为总管建项目、把同级或散着的收到它下面）、
-转移（换上级、把下级转给别人、挪整个项目）、设为总管 / 总监、删除（只删它 / 连同全部下级）。
+转移（换上级、把下级转给别人、挪整个项目）、设为总管 / 总监、接管小项目（小项目的总管改向它汇报，它留在原地）、删除（只删它 / 连同全部下级）。
+从圆点拖到代表小项目的方框上时，连线菜单的第一项是“接管这个项目”。
 改项目结构、一次改好几个人的上级、删除，都先弹框说清楚后果，点了“确定”才改；改上下级可以「撤销」。
 
 每一项的 objectName 和 C# 版的 AutomationId 一样（MenuTitle、MenuAdd ▸ MenuAddSub ……）。菜单开着时是 view.menu。
@@ -92,15 +93,21 @@ def show_menu(view, a, global_pos=None):
     focus = view.focus
     menu = new_menu(view, "AgentMenu")
     led = projects.led_by(k, a)
+    inside = projects.inside_led(k, a)         # 住在项目里面的总管：上级跟着项目走
     director = projects.is_director(k, a)
     via = scene.via(a)
+    lead_in = scene.lead_in(a)                 # 住在上一层、画进这个项目里的总管
     kids = org.children(k, a)
     all_ = org.descendants(k, a)
+    # 跟着它挪、跟着它进新项目的只有同一个项目里的人：它负责的小项目里的人留在原地（那个小项目改回由大项目的总管管）
+    branch = [d for d in all_ if (d.get("ProjectId") or "") == (a.get("ProjectId") or "")]
     label = projects.label(k, a)
     item(menu, f"「{a.get('Name')}」" + ("　" + label if label else ""), None, "MenuTitle", enabled=False)
 
     if via is not None:
         item(menu, f"打开项目「{via.get('Name')}」的团队", lambda: later(view, lambda: view.show_team(via["Id"])), "MenuOpenProject")
+    elif led is not None and inside is None and lead_in is None:
+        item(menu, f"打开它当总管的项目「{led.get('Name')}」", lambda: later(view, lambda: view.show_team(led["Id"])), "MenuOpenProject")
     item(menu, "和它聊天", lambda: k.bus.emit("chat-with", a["Id"]), "MenuChat")
     if not focus.has_detail:
         item(menu, "查看明细（职责、上级、权限）", lambda: later(view, lambda: show_detail_elsewhere(view, a)), "MenuDetail")
@@ -110,24 +117,27 @@ def show_menu(view, a, global_pos=None):
     add = sub(menu, "添加", "MenuAdd")
     item(add, "添加下级", lambda: add_sub(view, a), "MenuAddSub",
          tip=f"新下级放进项目「{via.get('Name')}」里，在那个项目的团队里能看到" if via is not None else None)
-    sibling_problem = "总监在最上面，没有同级" if director else "项目总管的上级跟着项目走，在这里加不了同级" if led is not None else None
+    sibling_problem = ("总监在最上面，没有同级" if director else "项目总管的上级跟着项目走，在这里加不了同级" if inside is not None
+                       else "它住在上一层：到那一层的画布上给它加同级" if lead_in is not None else None)
     item(add, "添加同级（同一个上级）", lambda: add_sibling(view, a), "MenuAddSibling", sibling_problem is None, sibling_problem)
     item(add, "复制一个（只复制名称、职责和驱动它的 AI；权限不复制）", lambda: copy(view, a), "MenuCopy")
 
     # 归类到项目
     if director or led is not None:
         sub(menu, "归类到项目", "MenuClassify", False,
-            "总监在最上层，不属于任何项目" if director else f"它是项目「{led.get('Name')}」的总管，要挪就挪整个项目（见「转移」）")
-    elif not all_:
+            "总监在最上层，不属于任何项目" if director else
+            f"它是项目「{led.get('Name')}」的总管，要挪就挪整个项目（见「转移」）" if inside is not None else
+            f"它是项目「{led.get('Name')}」的总管，挪走了那个项目就没人管了：先让项目里的成员当总管")
+    elif not branch:
         projects_menu(view, menu, "归类到项目", "MenuClassify", a, True)
     else:
-        projects_menu(view, menu, f"归类到项目（连同下面的 {len(all_)} 个主体）", "MenuClassify", a, True)
+        projects_menu(view, menu, f"归类到项目（连同下面的 {len(branch)} 个主体）", "MenuClassify", a, True)
         projects_menu(view, menu, "归类到项目（只挪它自己，下级留在原地）", "MenuClassifyAlone", a, False)
 
     # 归纳
     gather = sub(menu, "归纳", "MenuGather")
     can_lead = any(x is a for x in projects.lead_candidates(k, a.get("ProjectId") or ""))
-    item(gather, f"以它为总管新建项目（带上它下面的 {len(all_)} 个主体）…" if all_ else "以它为总管新建项目…",
+    item(gather, f"以它为总管新建项目（带上它下面的 {len(branch)} 个主体）…" if branch else "以它为总管新建项目…",
          lambda: later(view, lambda: new_project(view, a.get("ProjectId") or "", a)), "MenuGatherProject", can_lead,
          None if can_lead else "总监不能当项目的总管" if director else "它已经是一个项目的总管了")
     pid = a.get("ParentId") or ""
@@ -139,9 +149,10 @@ def show_menu(view, a, global_pos=None):
          bool(loose), None if loose else "这个团队里没有可以归到它下面、又没有上级的主体")
 
     # 转移（只套一层子菜单）
-    if led is not None:
-        move_project_menu(view, menu, led)
-    boss_problem = "总监在最上面，没有上级" if director else "项目总管的上级跟着项目走：挪整个项目才会换" if led is not None else None
+    if inside is not None:
+        move_project_menu(view, menu, inside)
+    boss_problem = ("总监在最上面，没有上级" if director else "项目总管的上级跟着项目走：挪整个项目才会换" if inside is not None
+                    else "它住在上一层：到那一层的画布上给它换上级" if lead_in is not None else None)
     if boss_problem is not None:
         sub(menu, "转移：换上级", "MenuBoss", False, boss_problem)
     else:
@@ -157,6 +168,15 @@ def show_menu(view, a, global_pos=None):
     elif director:          # 旧设置里留下来的总监（读设置时一般已经变成项目总管了）
         item(menu, "取消它的总监", lambda: ask_then(view, "选总监", focuses.director_question(k, None), lambda: projects.set_director(k, None)),
              "MenuMakeDirector")
+    # 接管：这张画布上的小项目——让它当那个项目的总管，它自己留在原地（两张画布上都有它）。总管、总监不显示：一个主体只当一个项目的总管。
+    takeable = [] if director or led is not None else projects.children(k, own)
+    if takeable:
+        take = sub(menu, "接管小项目" if own is not None else "接管项目", "MenuTakeOver")
+        for p in takeable:
+            problem = projects.take_over_problem(k, a, p)
+            item(take, f"📂 {p.get('Name')}" + ("" if problem is None else f"（不行：{problem}）"),
+                 lambda p=p: ask_then(view, "接管项目", focuses.take_over_question(k, a, p), lambda: projects.take_over(k, a, p)),
+                 "MenuTakeOver_" + p["Id"], problem is None)
     menu.addSeparator()
 
     # 删除
@@ -191,14 +211,42 @@ def ask_link(view, frm, other, global_pos=None):
     menu = new_menu(view, "LinkMenu")
     item(menu, "要怎么连？", None, "LinkTitle", enabled=False)
 
+    # 拖到了代表小项目的方框上：多半是想让它去管那个小项目——第一项就是“接管”（当项目的总管，它自己留在原地）
+    scene = view.surface.scene
+    is_project = scene.is_project(other)
+    target = other if is_project else scene.via(other)
+    if target is not None:
+        problem = projects.take_over_problem(k, frm, target)
+        item(menu, f"让「{frm.get('Name')}」接管项目「{target.get('Name')}」（当它的总管，自己留在这里）" +
+             ("" if problem is None else f"（不行：{problem}）"),
+             lambda: ask_then(view, "接管项目", focuses.take_over_question(k, frm, target),
+                              lambda: projects.take_over(k, frm, target)),
+             "LinkTakeOver", problem is None)
+
     def option(id_, boss, s):
         problem = projects.link_problem(k, boss, s)
         item(menu, f"让「{boss.get('Name')}」当「{s.get('Name')}」的上级" + ("" if problem is None else f"（不行：{problem}）"),
              lambda: view.set_tip(view.focus.change_parent(s, boss)), id_, problem is None)
-    option("LinkOtherAsBoss", other, frm)
-    option("LinkFromAsBoss", frm, other)
+    if not is_project:                  # 项目方框不是主体：没有谁当谁上级的问题
+        option("LinkOtherAsBoss", other, frm)
+        option("LinkFromAsBoss", frm, other)
     menu.addSeparator()
     item(menu, "取消", lambda: None, "LinkCancel")
+    return popup(menu, global_pos)
+
+
+def show_project_menu(view, p, global_pos=None):
+    """项目方框（总管住在这一层的小项目）的右键菜单：打开项目、和总管聊天、怎么换总管。"""
+    k = view.k
+    if p is None:
+        return None
+    ld = projects.lead(k, p)
+    menu = new_menu(view, "ProjectMenu")
+    item(menu, f"📂 项目「{p.get('Name')}」" + (f"　总管「{ld.get('Name')}」" if ld is not None else ""), None, "MenuTitle", enabled=False)
+    item(menu, f"打开项目「{p.get('Name')}」的团队", lambda: later(view, lambda: view.show_team(p["Id"])), "MenuOpenProject")
+    if ld is not None:
+        item(menu, f"和总管「{ld.get('Name')}」聊天", lambda: k.bus.emit("chat-with", ld["Id"]), "MenuChat")
+    item(menu, "换总管：把别的主体的蓝色圆点拖到这个方框上选「接管」，或者打开项目、右键里面的成员选「设为总管」", None, "MenuHowTo", enabled=False)
     return popup(menu, global_pos)
 
 
@@ -206,9 +254,11 @@ def ask_link(view, frm, other, global_pos=None):
 
 def add_sub(view, a):
     k = view.k
-    sc = org.Scene(k, a.get("ProjectId") or "")        # 代表小项目的方框：新下级放进那个项目
+    # 代表小项目的方框：新下级放进那个项目；住在上一层、画进项目里的总管：在项目画布上加的下级也放进这个项目
+    scope = (view.surface.scene.lead_in(a) or {}).get("Id") or (a.get("ProjectId") or "")
+    sc = org.Scene(k, scope)
     x, y = org.spot_for_new_child(sc, a) if sc.has(a) else org.free_spot(sc, org.MARGIN, org.MARGIN)
-    kid = view.add_agent(x, y, a.get("ProjectId") or "", a)
+    kid = view.add_agent(x, y, scope, a)
     p = projects.of(k, kid)
     if not org.Scene(k, view.scope).has(kid) and p is not None:
         view.set_tip(view.focus.tip + f"它在项目「{p.get('Name')}」的团队里（双击「{a.get('Name')}」打开）。")
@@ -316,7 +366,7 @@ def hand_over_menu(view, menu, a, kids):
 
     def option(to, text, id_):
         def run():
-            movable = [x for x in kids if (projects.led_by(k, x) is None if to is None else projects.link_problem(k, to, x) is None)]
+            movable = [x for x in kids if (projects.inside_led(k, x) is None if to is None else projects.link_problem(k, to, x) is None)]
             names = "、".join(x.get("Name") or "" for x in kids)
             question = (f"确定把「{a.get('Name')}」的直接下级（{names}）都" +
                         ("改成没有上级、直接对你负责吗？" if to is None else
@@ -330,8 +380,9 @@ def hand_over_menu(view, menu, a, kids):
         item(m, text, lambda: later(view, run), id_)
     option(None, "没有上级（直接对我负责）", "MenuHandOver_none")
     under = org.descendants(k, a)
+    team = (view.surface.scene.lead_in(a) or {}).get("Id") or (a.get("ProjectId") or "")
     for b in view.surface.scene.boxes:
-        if b is not a and not org.contains(under, b) and (b.get("ProjectId") or "") == (a.get("ProjectId") or "") \
+        if b is not a and not org.contains(under, b) and (b.get("ProjectId") or "") == team \
                 and projects.led_by(k, b) is None:
             option(b, f"「{b.get('Name')}」", "MenuHandOver_" + b["Id"])
     return m

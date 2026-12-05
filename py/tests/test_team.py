@@ -647,11 +647,16 @@ check(mcp is not None and not mcp.isChecked(), "mcp: listed, not allowed by defa
 mcp.click()
 pump(0.1)
 check(model.find_agent(k, "w1")["McpServerIds"] == ["m1"], "mcp: ticking it allows that service")
-grant = find("Grant_solo", QtWidgets.QCheckBox)
+grant = find("Grant_boss", QtWidgets.QCheckBox)
 check(grant is not None and find("Grant_w2") is None, "session view: its subordinates are not in the extra list, others are")
+check(model.find_agent(k, "solo")["ProjectId"] and find("Grant_solo") is None,
+      "session view: agents in another big project are not listed (big projects are kept apart)")
 grant.click()
 pump(0.1)
-check(model.find_agent(k, "w1")["ExtraViewIds"] == ["solo"], "session view: an extra grant is saved")
+check(model.find_agent(k, "w1")["ExtraViewIds"] == ["boss"], "session view: an extra grant is saved")
+find("Grant_boss", QtWidgets.QCheckBox).click()
+pump(0.1)
+check(model.find_agent(k, "w1")["ExtraViewIds"] == [], "session view: unticking takes the grant back")
 panel = find("PanelBox", QtWidgets.QCheckBox)
 panel.click()
 pump(0.1)
@@ -798,6 +803,205 @@ check(not proj_named(c2, "Beta2")["ParentProjectId"] and all(not agent_by_id(c2,
 check(has_loose_row() and "没放进项目" in team_text(), "delete: the row of agents not in any project is back")
 check(projects.problems(k) == [], f"delete: no problems ({projects.problems(k)})")
 show_row(proj_named(c2, "Beta2")["Id"])
+
+# ───────────────────────── 接管小项目：它当项目的总管，自己留在原地——两张画布上都有它（右键、拖线、换回里面的总管） ─────────────────────────
+
+beta2 = proj_named(saved(), "Beta2")
+show_row(beta2["Id"])
+seen = dialog_filler(name="Gamma", lead_name="GammaLead")
+QTest.mouseClick(find("NewSubProjectBtn", QtWidgets.QPushButton), QtCore.Qt.MouseButton.LeftButton)
+pump(0.3)
+c = saved()
+gamma, gamma_lead = proj_named(c, "Gamma"), agent_named(c, "GammaLead")
+gid, gl = gamma["Id"], gamma_lead["Id"]
+beta2_lead_id = proj_named(c, "Beta2")["LeadId"]
+check(gamma is not None and gamma["ParentProjectId"] == beta2["Id"] and gamma_lead is not None, "take over: (setting up) Gamma is a sub-project of Beta2")
+show_row(beta2["Id"])
+
+
+def new_member(x, y):
+    """在现在看的团队画布上（x, y）处新建一个主体（代替用户点空白处右键 →「在这里新建主体」）。"""
+    team_menu_mod.show_canvas_menu(chart(), QtCore.QPointF(x, y))
+    pump(0.1)
+    menu_click("CanvasNewAgent")
+    return model.cfg(k)["Agents"][-1]
+
+
+def drag_dot(frm, onto):
+    """从 frm 方框下面的蓝色圆点拖到 onto（主体或项目方框）上松开。"""
+    surface = chart().surface
+    sc = surface.scene
+    surface.dot_pressed(frm, QtCore.QPointF(sc.x(frm) + 85, sc.y(frm) + 65))
+    surface.drag_to(QtCore.QPointF(sc.x(onto) + 20, sc.y(onto) + 20))
+    surface.end_drag(QtCore.QPointF(sc.x(onto) + 20, sc.y(onto) + 20))
+    pump(0.1)
+
+
+def up_line(child_id):
+    """画布上从这个方框（主体或项目方框）往上连的线：(上级的编号, 是不是跟着项目走的虚线)；没有就是 None。"""
+    for child, boss, _path, managed in chart().surface.lines():
+        if child["Id"] == child_id:
+            return boss["Id"], managed
+    return None
+
+
+def project_box(pid):
+    w = find("Project_" + pid, QtWidgets.QFrame)
+    return w if w is not None and w.isVisible() else None
+
+
+def gamma_state():
+    c = saved()
+    g = proj_named(c, "Gamma")
+    return g["LeadId"], bool(g.get("LeadOutside"))
+
+
+m1 = new_member(1500, 700)
+m1_boss = m1.get("ParentId") or ""
+check(m1["ProjectId"] == beta2["Id"] and projects.led_by(k, m1) is None, "take over: (setting up) a plain new member of Beta2")
+check(up_line(gl) == (beta2_lead_id, True) and project_box(gid) is None,
+      "take over: (before) Gamma is drawn as its lead's box under Beta2's lead, no separate project box")
+menu(m1["Id"])
+take = menu_item("MenuTakeOver_" + gid)
+check(take is not None and take.isEnabled() and "Gamma" in take.text(), "take over (menu): a member is offered to take over the sub-project on its chart")
+answers[:] = ["取消"]
+asked.clear()
+menu_click("MenuTakeOver_" + gid)
+pump(0.2)
+check(any(t == "接管项目" for t, _ in asked) and gamma_state() == (gl, False), "take over (menu): asked first; Cancel changes nothing")
+menu(m1["Id"])
+asked.clear()
+menu_click("MenuTakeOver_" + gid)
+pump(0.3)
+c = saved()
+check(any(t == "接管项目" and "GammaLead" in q and "普通成员" in q for t, q in asked),
+      "take over (menu): the question says the old lead becomes a plain member")
+check(gamma_state() == (m1["Id"], True), "take over (menu): the member is Gamma's lead now")
+check(agent_by_id(c, m1["Id"])["ProjectId"] == beta2["Id"] and (agent_by_id(c, m1["Id"])["ParentId"] or "") == m1_boss,
+      "take over (menu): the member itself stays in Beta2 under the same boss")
+check(agent_by_id(c, gl)["ProjectId"] == gid and agent_by_id(c, gl)["ParentId"] == m1["Id"] and projects.led_by(k, model.find_agent(k, gl)) is None,
+      "take over (menu): the old lead stays in Gamma as a plain member under it")
+check(node(m1["Id"]) is not None and node(gl) is None and project_box(gid) is not None and up_line(gid) == (m1["Id"], True),
+      "take over (Beta2 chart): its own box stays, and a separate Gamma project box hangs under it")
+check("Gamma" in project_box(gid).name.text() and m1["Name"] in project_box(gid).role.text(),
+      "take over (Beta2 chart): the project box shows the project and its lead")
+check("接管了" in find("Tip", QtWidgets.QLabel).text(), "take over (menu): the result is shown under the chart")
+check(projects.problems(k) == [], f"take over: no problems ({projects.problems(k)})")
+check(gl in [x["Id"] for x in org.children(k, model.find_agent(k, m1["Id"]))], "take over: it can delegate to the people in Gamma")
+menu(m1["Id"])
+check(menu_item("MenuTakeOver") is None and menu_item("MenuClassify") is not None and not menu_item("MenuClassify").isEnabled(),
+      "take over (menu): a lead cannot take over another project or be moved away")
+chart().menu.hide()
+# 拖动项目方框、双击打开
+sc = chart().surface.scene
+gp = model.find_project(k, gid)
+x0, y0 = sc.x(gp), sc.y(gp)
+chart().surface.node_pressed(gp, QtCore.QPointF(x0 + 10, y0 + 10))
+chart().surface.drag_to(QtCore.QPointF(x0 + 70, y0 + 60))
+chart().surface.end_drag(QtCore.QPointF(x0 + 70, y0 + 60))
+pump(0.1)
+check(proj_named(saved(), "Gamma")["X"] == x0 + 60 and proj_named(saved(), "Gamma")["Y"] == y0 + 50, "project box: dragging it moves it and saves the place")
+QTest.mouseDClick(project_box(gid), QtCore.Qt.MouseButton.LeftButton, QtCore.Qt.KeyboardModifier.NoModifier, QtCore.QPoint(20, 20))
+pump(0.3)
+check("Gamma" in team_text(), "project box: double-clicking it opens Gamma's team")
+# 打开 Gamma：最上面也是它，原来的总管在它下面；在这里给它加下级，新下级在 Gamma 里
+check(node(m1["Id"]) is not None and node(gl) is not None and up_line(gl) == (m1["Id"], False),
+      "Gamma chart: the same agent is drawn here too, with the old lead under it")
+check(node(m1["Id"]).badge.text() == "总管", "Gamma chart: it is marked as the lead here")
+menu(m1["Id"])
+menu_click("MenuAddSub")
+newbie = model.cfg(k)["Agents"][-1]
+check(newbie["ProjectId"] == gid and newbie["ParentId"] == m1["Id"] and node(newbie["Id"]) is not None,
+      "Gamma chart: a subordinate added here goes into Gamma, under it")
+check(projects.problems(k) == [], f"Gamma chart: no problems ({projects.problems(k)})")
+# 拖线：另一个成员的圆点拖到 Gamma 的项目方框上，只有“接管”
+show_row(beta2["Id"])
+m2 = new_member(1500, 900)
+drag_dot(model.find_agent(k, m2["Id"]), model.find_project(k, gid))
+link = menu_item("LinkTakeOver")
+check(link is not None and link.isEnabled() and m2["Name"] in link.text() and "Gamma" in link.text() and menu_item("LinkOtherAsBoss") is None,
+      "take over (line): dropping the dot on the project box offers only to take it over")
+menu_click("LinkTakeOver")
+pump(0.3)
+c = saved()
+check(gamma_state() == (m2["Id"], True) and agent_by_id(c, gl)["ParentId"] == m2["Id"] and agent_by_id(c, newbie["Id"])["ParentId"] == m2["Id"]
+      and agent_by_id(c, m1["Id"])["ProjectId"] == beta2["Id"],
+      "take over (line): the second member leads Gamma; the people the first one managed there move under it; the first stays in Beta2")
+check(projects.problems(k) == [], f"take over (line): no problems ({projects.problems(k)})")
+# 换回项目里面的总管：打开 Gamma，右键原来的总管「设为总管」
+show_row(gid)
+menu(gl)
+menu_click("MenuMakeLead")
+pump(0.3)
+c = saved()
+check(gamma_state() == (gl, False) and agent_by_id(c, gl)["ParentId"] == beta2_lead_id and agent_by_id(c, newbie["Id"])["ParentId"] == gl
+      and agent_by_id(c, m2["Id"])["ProjectId"] == beta2["Id"],
+      "back inside: an inside lead again reports to Beta2's lead; the outside one just stops leading Gamma")
+show_row(beta2["Id"])
+check(project_box(gid) is None and up_line(gl) == (beta2_lead_id, True), "back inside: Gamma is drawn as its lead's box again")
+check(projects.problems(k) == [], f"back inside: no problems ({projects.problems(k)})")
+
+# 上一版留下的“负责人”（OwnerId）读进来时变成住在外面的总管，上下级不动
+mig = {"Agents": [{"Id": "pl", "Name": "PL", "ProjectId": "P"}, {"Id": "o", "Name": "O", "ProjectId": "P", "ParentId": "pl"},
+                  {"Id": "cl", "Name": "CL", "ProjectId": "C", "ParentId": "o"}],
+       "Projects": [{"Id": "P", "Name": "P", "LeadId": "pl", "ParentProjectId": ""},
+                    {"Id": "C", "Name": "C", "LeadId": "cl", "ParentProjectId": "P", "OwnerId": "o"}],
+       "DirectorId": "", "TopIsProject": True, "Sections": [{"Name": "s", "Widgets": [{"Type": "Note"}]}]}
+
+
+class _KM:
+    runtime = {}
+    state = {"config": mig}
+
+
+mig.update({k2: v for k2, v in config.items() if k2 not in mig})
+store.ensure(_KM)
+cp = next(p for p in mig["Projects"] if p["Id"] == "C")
+check(cp["LeadId"] == "o" and cp["LeadOutside"] is True and "OwnerId" not in cp
+      and next(a for a in mig["Agents"] if a["Id"] == "o")["ProjectId"] == "P"
+      and next(a for a in mig["Agents"] if a["Id"] == "cl")["ParentId"] == "o",
+      "repair: last version's owner becomes the project's outside lead, nobody's boss changes")
+
+# ───────────────────────── 找同事商量：「AI 明细」里勾谁，它就能直接找谁 ─────────────────────────
+
+show_row(beta2["Id"])
+pick(beta2_lead_id)
+pal = newbie["Id"]          # Gamma 里的成员：同一个大项目，又不是它的直接下级
+check(model.find_agent(k, gl)["ParentId"] == beta2_lead_id and find("Talk_" + gl) is None,
+      "talk: its own direct subordinates are not listed (they get work through delegate_task)")
+talk = find("Talk_" + pal, QtWidgets.QCheckBox)
+check(talk is not None and not talk.isChecked(), "talk: other agents in the big project are listed, none allowed by default")
+talk.click()
+pump(0.2)
+check(pal in (agent_by_id(saved(), beta2_lead_id).get("TalkIds") or []), "talk: ticking it saves the permission")
+check(beta2_lead_id not in (agent_by_id(saved(), pal).get("TalkIds") or []), "talk: it only goes one way")
+from wp.agents import tools_team  # noqa: E402
+check(any(t["name"] == "ask_peer" for t in tools_team.team_tools(k, model.find_agent(k, beta2_lead_id))),
+      "talk: the agent now has the ask_peer tool")
+find("Talk_" + pal, QtWidgets.QCheckBox).click()
+pump(0.2)
+check(not (agent_by_id(saved(), beta2_lead_id).get("TalkIds") or []) and
+      not any(t["name"] == "ask_peer" for t in tools_team.team_tools(k, model.find_agent(k, beta2_lead_id))),
+      "talk: unticking takes the permission and the tool away")
+
+# ───────────────────────── 大项目之间互相隔离：查看会话、找同事商量都只在同一个大项目里 ─────────────────────────
+
+lead_a = model.find_agent(k, beta2_lead_id)
+outsider = next(x for x in model.cfg(k)["Agents"] if not projects.same_team(k, lead_a, x))
+check(find("Grant_" + outsider["Id"]) is None and find("Talk_" + outsider["Id"]) is None,
+      "isolation: agents outside this big project are in neither list")
+check(find("Talk_" + pal, QtWidgets.QCheckBox) is not None and projects.same_team(k, lead_a, model.find_agent(k, pal)),
+      "isolation: people in its sub-projects still count as the same big project")
+lead_a["ExtraViewIds"], lead_a["TalkIds"] = [outsider["Id"]], [outsider["Id"]]
+check(not org.can_view(k, lead_a, outsider) and not tools_team.peers(k, lead_a),
+      "isolation: a leftover cross-project grant does not work (no session view, no ask_peer)")
+check(projects.prune_grants(k) == 2 and not lead_a["ExtraViewIds"] and not lead_a["TalkIds"],
+      "isolation: leftover cross-project grants are cleaned up")
+m1_a = model.find_agent(k, m1["Id"])
+m1_a["ExtraViewIds"] = [gl]
+check(org.can_view(k, m1_a, model.find_agent(k, gl)), "isolation: (setting up) a grant inside the same big project works")
+projects.move_agent(k, m1_a, "", True)
+check(not agent_by_id(saved(), m1["Id"])["ExtraViewIds"], "isolation: moving it out of the big project drops its grants there")
 
 # ───────────────────────── 改了代码重新载入：现在看的团队、选中的主体都还在 ─────────────────────────
 

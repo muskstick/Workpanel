@@ -762,9 +762,10 @@ class ChatView(QtWidgets.QWidget):
         head = menu.addAction(f"允许「{agent.get('Name')}」查看这些主体的会话：")
         head.setEnabled(False)
         menu.addSeparator()
-        others = [x for x in model.cfg(k)["Agents"] if x is not agent]
+        from wp.agents import projects
+        others = [x for x in model.cfg(k)["Agents"] if x is not agent and projects.same_team(k, agent, x)]     # 大项目之间互相隔离
         if not others:
-            menu.addAction("（没有其他主体）").setEnabled(False)
+            menu.addAction("（同一个大项目里没有别的主体）").setEnabled(False)
         for other in others:
             by_rank = sees_by_rank(k, agent, other)
             box = QtWidgets.QCheckBox(other.get("Name", "") + ("（它的下级，本来就能看）" if by_rank else ""))

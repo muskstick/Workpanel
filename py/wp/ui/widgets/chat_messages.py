@@ -115,14 +115,37 @@ class WrapLabel(QtWidgets.QLabel):
     def __init__(self):
         super().__init__()
         self._hint = None
+        self._raw = ""              # 原文（排版前的字）
         self.setWordWrap(True)
         self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
 
+    def raw(self):
+        return self._raw
+
     def set_text(self, text):
-        if text != self.text():
+        """照原样显示（你自己说的话、操作记录、出错信息）。"""
+        if text != self._raw or self.textFormat() != QtCore.Qt.TextFormat.PlainText:
+            self._raw = text
             self._hint = None
+            self.setTextFormat(QtCore.Qt.TextFormat.PlainText)
             self.setText(text)
             self.updateGeometry()
+
+    def set_markdown(self, text):
+        """
+        AI 写的字：有 Markdown 写法（**粗体**、# 标题、列表、表格、代码块……）就按样式显示，不再露出符号；
+        没有的话和 set_text 一样照原样显示。流式输出时每来一段都会调用，原文没变就什么都不做。
+        """
+        md = importlib.import_module("wp.ui.widgets.chat_markdown")
+        rich = md.has_markup(text)
+        fmt = QtCore.Qt.TextFormat.RichText if rich else QtCore.Qt.TextFormat.PlainText
+        if text == self._raw and self.textFormat() == fmt:
+            return
+        self._raw = text
+        self._hint = None
+        self.setTextFormat(fmt)
+        self.setText(md.to_html(text) if rich else text)
+        self.updateGeometry()
 
     def changeEvent(self, e):
         if e.type() in (QtCore.QEvent.Type.FontChange, QtCore.QEvent.Type.StyleChange):
@@ -133,8 +156,15 @@ class WrapLabel(QtWidgets.QLabel):
         text = self.text()
         if not text:
             return 0
-        if len(text) > 600:             # 这么长，肯定要占满最宽
+        if len(self._raw or text) > 600:    # 这么长，肯定要占满最宽
             return self.CAP
+        if self.textFormat() == QtCore.Qt.TextFormat.RichText:
+            # 排过版的：按排好的样子量（表格、代码块、标题的字号都算进去）
+            doc = QtGui.QTextDocument()
+            doc.setDefaultFont(self.font())
+            doc.setHtml(text)
+            doc.setTextWidth(self.CAP)
+            return min(self.CAP, int(doc.idealWidth()) + 6)
         r = self.fontMetrics().boundingRect(QtCore.QRect(0, 0, self.CAP, 1 << 24), int(QtCore.Qt.TextFlag.TextWordWrap), text)
         return min(self.CAP, r.width() + 4)
 
@@ -197,7 +227,9 @@ class Bubble(QtWidgets.QWidget):
         self.text = WrapLabel()
         self.text.setObjectName("Txt")
         self.text.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse |
-                                          QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
+                                          QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard |
+                                          QtCore.Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.text.setOpenExternalLinks(True)        # AI 回答里的 [文字](https://…) 链接：点了用浏览器打开（只排版 http / https 的）
         self.text.setCursor(QtCore.Qt.CursorShape.IBeamCursor)
         fl.addWidget(self.text)
         # 用户附上的文件、图片（附件发出去就不会再变，只做一次）
@@ -243,18 +275,23 @@ class Bubble(QtWidgets.QWidget):
                     w.style().unpolish(w)
                     w.style().polish(w)
         sender = m.get("From") or ""
-        who = "" if role == "tool" or mine else (f"上级「{sender}」交给它的任务" if role == "user" else (m.get("AiName") or ""))
+        who = "" if role == "tool" or mine else (
+            (f"同事「{sender}」找它商量" if m.get("Peer") else f"上级「{sender}」交给它的任务") if role == "user" else (m.get("AiName") or ""))
         opened = show_thinking and self.owner.think_open(m)
         shown = (content, thinking if opened else "", show_thinking, opened, who)
         if shown != self._shown:
             self._shown = shown
-            self.text.set_text(content)
+            # AI 写的字（回答、上级 / 同事交下来的话）按 Markdown 排版；你自己说的话、操作记录、出错信息照原样
+            if kind in ("ai", "boss") and not error:
+                self.text.set_markdown(content)
+            else:
+                self.text.set_text(content)
             self.text.setVisible(bool(content))
             self.think_btn.setVisible(show_thinking)
             self.think_btn.setText(("▾ " if opened else "▸ ") + "思考过程")
             self.think.setVisible(opened)
             if opened:
-                self.think.set_text(thinking)
+                self.think.set_markdown(thinking)
             self.who.setText(who)
             self.who.setVisible(bool(who))
             # 既没有正文、思考过程也不显示，也没有附件：整条不显示，免得留一个空气泡

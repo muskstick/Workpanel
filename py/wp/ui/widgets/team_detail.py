@@ -102,11 +102,21 @@ class DetailView(QtWidgets.QWidget):
         lay.addWidget(ui.heading("会话查看权限"))
         self.view_summary = ui.note("", "ViewSummary")
         lay.addWidget(self.view_summary)
-        lay.addWidget(ui.label("额外允许它查看（默认都不允许）", kind="field"))
+        lay.addWidget(ui.label("额外允许它查看（默认都不允许；只列同一个大项目里的，大项目之间互相隔离）", kind="field"))
         self.grant_list = QtWidgets.QWidget()
         self.grant_list.setObjectName("GrantList")
         QtWidgets.QVBoxLayout(self.grant_list).setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.grant_list)
+
+        lay.addWidget(ui.line())
+        lay.addWidget(ui.heading("找同事商量"))
+        lay.addWidget(ui.note("勾上的主体，它可以不经过上级、直接把话发给对方并拿回回复。对方用自己的权限做事，改文件、运行命令照样按对方的设置问你。"
+                              "只管这一个方向：要两个主体互相找，两边都要勾。", "TalkNote"))
+        lay.addWidget(ui.label("允许它直接找（默认都不允许；只列同一个大项目里的）", kind="field"))
+        self.talk_list = QtWidgets.QWidget()
+        self.talk_list.setObjectName("TalkList")
+        QtWidgets.QVBoxLayout(self.talk_list).setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.talk_list)
 
         lay.addWidget(ui.line())
         lay.addWidget(ui.heading("操作文件与代码的权限"))
@@ -468,6 +478,14 @@ class DetailView(QtWidgets.QWidget):
             ids.append(other["Id"])
         a["ExtraViewIds"] = ids
         store.audit(self.k, a, f"用户{'授权' if on else '取消授权'}查看「{other.get('Name')}」的会话", "已生效")
+        self.changed(a, whole=True)
+
+    def grant_talk(self, a, other, on):
+        ids = [x for x in a.get("TalkIds") or [] if x != other["Id"]]
+        if on:
+            ids.append(other["Id"])
+        a["TalkIds"] = ids
+        store.audit(self.k, a, f"用户{'允许' if on else '不再允许'}它直接找「{other.get('Name')}」商量", "已生效")
         self.changed(a, whole=True)
 
     def grant_mcp(self, a, server, on):

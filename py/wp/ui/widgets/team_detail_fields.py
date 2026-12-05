@@ -83,10 +83,14 @@ def _refresh(view, k):
     choices = [("", "（不放进任何项目）")] + [(p["Id"], projects.path_name(k, p)) for p in projects.tree_order(k)]
     ui.fill(view.project_box, choices, a.get("ProjectId") or "")
     led = projects.led_by(k, a)
+    inside = projects.inside_led(k, a)          # 住在项目里面的总管：上级跟着项目走；住在外面的那种上级照常选
     is_dir = projects.is_director(k, a)
     view.project_box.setEnabled(led is None and not is_dir and bool(projects.all_projects(k)))
+    home = projects.of(k, a)
     note = ("它是总监，在最上层，不属于任何项目。" if is_dir else
-            f"它是项目「{led.get('Name')}」的总管：要挪就挪整个项目（在「AI 项目表」里改那个项目「放在哪里」，或者右键它选「转移」）。" if led is not None else
+            f"它是项目「{led.get('Name')}」的总管：要挪就挪整个项目（在「AI 项目表」里改那个项目「放在哪里」，或者右键它选「转移」）。" if inside is not None else
+            (f"它在{'项目「' + (home.get('Name') or '') + '」里' if home is not None else '项目外面'}，同时是下面的项目「{led.get('Name')}」的总管"
+             "（两张画布上都有它）。要挪它，先让那个项目里的成员当总管。") if led is not None else
             "还没有项目。在「AI 项目表」里点「＋ 新建项目…」就能建一个。" if not projects.all_projects(k) else "")
     view.project_note.setText(note)
     view.project_note.setVisible(bool(note))
@@ -96,7 +100,7 @@ def _refresh(view, k):
         (x["Id"], x.get("Name") or "") for x in model.cfg(k)["Agents"]
         if (x.get("Id") and x["Id"] == a.get("ParentId")) or projects.link_problem(k, x, a) is None]
     ui.fill(view.parent_box, parents, a.get("ParentId") or "")
-    view.parent_box.setEnabled(led is None and not is_dir)
+    view.parent_box.setEnabled(inside is None and not is_dir)
 
     # 完全放开时，文件和命令两项按最高一档显示并锁住；关掉后回到原来选的（存着的值没动过）
     full = bool(a.get("FullLocal"))
@@ -107,11 +111,11 @@ def _refresh(view, k):
     view.cmd_box.text_label.setText("允许它运行命令（已完全放开本机：直接执行，不再问我）" if full else "允许它请求运行命令（每条都要我确认）")
     view.full_local_box.setChecked(full)
 
-    # 额外允许它查看：上下级之外的每一位
+    # 额外允许它查看：同一个大项目里、上下级之外的每一位（大项目之间互相隔离）
     _clear(view.grant_list)
-    others = [x for x in model.cfg(k)["Agents"] if x is not a and not org.sees_by_rank(k, a, x)]
+    others = [x for x in model.cfg(k)["Agents"] if x is not a and not org.sees_by_rank(k, a, x) and projects.same_team(k, a, x)]
     if not others:
-        _empty(view.grant_list, "（没有其他主体）")
+        _empty(view.grant_list, "（同一个大项目里没有别的主体）")
     for other in others:
         op = projects.of(k, other)
         box = QtWidgets.QCheckBox((other.get("Name") or "") + (f"（{op.get('Name')}）" if op is not None else ""))
@@ -119,6 +123,23 @@ def _refresh(view, k):
         box.setChecked(other["Id"] in (a.get("ExtraViewIds") or []))
         box.clicked.connect(lambda on, other=other: view.grant_view(a, other, bool(on)))
         view.grant_list.layout().addWidget(box)
+
+    # 允许它直接找的同事：同一个大项目里除了它自己的每一位（代码刚重新载入、方框还是旧的时没有这一栏）
+    talk_list = getattr(view, "talk_list", None)
+    # 它自己的直接下级不列：直接派活就行（派活、验收都走上下级）
+    peers = [x for x in model.cfg(k)["Agents"] if x is not a and projects.same_team(k, a, x) and x.get("ParentId") != a.get("Id")] \
+        if talk_list is not None else []
+    if talk_list is not None:
+        _clear(talk_list)
+        if not peers:
+            _empty(talk_list, "（同一个大项目里没有别的主体）")
+    for other in peers:
+        op = projects.of(k, other)
+        box = QtWidgets.QCheckBox((other.get("Name") or "") + (f"（{op.get('Name')}）" if op is not None else ""))
+        box.setObjectName("Talk_" + other["Id"])
+        box.setChecked(other["Id"] in (a.get("TalkIds") or []))
+        box.clicked.connect(lambda on, other=other: view.grant_talk(a, other, bool(on)))
+        talk_list.layout().addWidget(box)
 
     # MCP 服务
     _clear(view.mcp_list)

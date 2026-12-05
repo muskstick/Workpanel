@@ -6,7 +6,9 @@
 这里的每个改动都只由用户在界面上发起：AI 的工具（文件 / 命令 / 团队 / 面板工具）一律碰不到项目、成员和上下级。
 规矩（每个改动都守住）：
 · 成员只属于一个项目；项目里的上下级只连同一个项目的人；
-· 项目总管的上级跟着项目走：大项目的总管；最外层的项目直接对用户负责（旧设置里还留着总监时由总监管）；
+· 总管一般住在自己的项目里，上级跟着项目走：大项目的总管；最外层的项目直接对用户负责（旧设置里还留着总监时由总监管）；
+· 用户让项目所在那一层的某个主体「接管」了项目时（项目记着 LeadOutside），总管住在外面那一层：它是那一层的普通成员，
+  上级照常在那一层里选，同时是这个项目的总管——两张画布上都有它，项目的成员可以直接归它管（见 outside_lead、boss_ok）；
 · 项目套项目不能套成圈；总监不属于任何项目，也不当哪个项目的总管。
 放进项目、当上总管都不会多给任何权限。
 
@@ -150,8 +152,73 @@ def tree_order(k):
     return out
 
 
+def outside_lead(k, p):
+    """
+    项目 p 的总管住在 p 外面、p 所在的那一层（大项目里，或者项目外面）：用户让它「接管」了 p（p 记着 LeadOutside）。
+    它是那一层的普通成员（上级照常在那一层里选），同时是 p 的总管：两张画布上都有它，p 的成员归它管。不是这样时为 None。
+    """
+    if not (p or {}).get("LeadOutside"):
+        return None
+    ld = lead(k, p)
+    if ld is None or (ld.get("ProjectId") or "") != (p.get("ParentProjectId") or ""):
+        return None
+    return ld
+
+
+def inside_led(k, a):
+    """a 是某个项目的总管、而且就在那个项目里面（它的上级跟着项目走）：返回那个项目；否则 None。"""
+    p = led_by(k, a)
+    return p if p is not None and (a.get("ProjectId") or "") == p["Id"] else None
+
+
+def boss_ok(k, boss, a) -> bool:
+    """boss 能不能当 a 的上级（只看项目这一条）：同一个项目里的人，或者 a 所在项目的总管（可能住在项目外面）。"""
+    if (boss.get("ProjectId") or "") == (a.get("ProjectId") or ""):
+        return True
+    return org.same(boss, lead(k, of(k, a)))
+
+
+def root_of(k, a):
+    """a 所在的大项目（最外层的那个项目，a 在它下面的小项目里也算）；不在任何项目里为 None。"""
+    p, hops = of(k, a), 0
+    while p is not None and p.get("ParentProjectId") and hops < 100:
+        up = parent(k, p)
+        if up is None:
+            break
+        p, hops = up, hops + 1
+    return p
+
+
+def same_team(k, a, b) -> bool:
+    """
+    a 和 b 在同一个大项目里（包括它下面的小项目），或者都不在任何项目里。大项目之间互相隔离：
+    只有这样才能额外授权查看对方的会话、直接找对方商量。
+    """
+    ra, rb = root_of(k, a), root_of(k, b)
+    return (ra is None and rb is None) or (ra is not None and rb is not None and ra.get("Id") == rb.get("Id"))
+
+
+def prune_grants(k) -> int:
+    """去掉跨大项目的额外授权（查看会话 ExtraViewIds、找同事商量 TalkIds）。读设置时、项目结构改完都走一遍。返回去掉了几条。"""
+    removed = 0
+    for a in _c(k).get("Agents") or []:
+        for key in ("ExtraViewIds", "TalkIds"):
+            ids = a.get(key)
+            if not isinstance(ids, list) or not ids:
+                continue
+            keep = []
+            for x in ids:
+                other = org.find(k, x)
+                if other is None or same_team(k, a, other):     # 找不到的编号留着不管（删主体时已经清过）
+                    keep.append(x)
+            if len(keep) != len(ids):
+                removed += len(ids) - len(keep)
+                a[key] = keep
+    return removed
+
+
 def outer_boss(k, p):
-    """项目总管的上级应该是谁：大项目的总管；最上层的项目由总监管（没有总监就是 None，直接对用户负责）。"""
+    """项目里面的总管的上级应该是谁：大项目的总管；最上层的项目由总监管（没有总监就是 None，直接对用户负责）。"""
     up = parent(k, p)
     return lead(k, up) if up is not None else director(k)
 
@@ -165,9 +232,11 @@ def label(k, a) -> str:
     if is_director(k, a):
         return "总监"
     p = led_by(k, a)
+    q = of(k, a)
+    if p is not None and p is not q:        # 住在项目外面的总管：它也是所在那一层的成员
+        return f"项目「{p.get('Name')}」的总管" + (f"，也是项目「{q.get('Name')}」的成员" if q is not None else "")
     if p is not None:
         return f"项目「{p.get('Name')}」的总管"
-    q = of(k, a)
     return f"项目「{q.get('Name')}」的成员" if q is not None else ""
 
 
@@ -183,10 +252,11 @@ def link_problem(k, boss, sub):
         return f"「{boss.get('Name')}」在「{sub.get('Name')}」下面，这样会连成一个圈"
     if is_director(k, sub):
         return f"「{sub.get('Name')}」是总监，在最上面，没有上级"
-    led = led_by(k, sub)
+    led = inside_led(k, sub)
     if led is not None:
-        return f"「{sub.get('Name')}」是项目「{led.get('Name')}」的总管，它的上级跟着项目走（在项目设置里改）"
-    if (boss.get("ProjectId") or "") != (sub.get("ProjectId") or ""):
+        return (f"「{sub.get('Name')}」是项目「{led.get('Name')}」的总管，它的上级跟着项目走"
+                "（要让别人管这个项目：从那个主体的圆点拖到项目的方框上，选「接管」）")
+    if not boss_ok(k, boss, sub):
         return f"「{boss.get('Name')}」和「{sub.get('Name')}」不在同一个项目里"
     return None
 
@@ -238,11 +308,24 @@ def repair(k):
                 p[key] = ""
         p.setdefault("X", 0.0)
         p.setdefault("Y", 0.0)
+        p["LeadOutside"] = bool(p.get("LeadOutside"))
     for p in all_projects(k):
         if p["ParentProjectId"] and (p["ParentProjectId"] == p["Id"] or find(k, p["ParentProjectId"]) is None):
             p["ParentProjectId"] = ""
         if p["LeadId"] and org.find(k, p["LeadId"]) is None:
             p["LeadId"] = ""
+        # 之前一版的“负责人”（OwnerId）：负责人还在大项目那一层、又不是别的项目的总管，就改成住在外面的总管
+        # （原来的总管本来就归它管，现在变成普通成员）；不然就去掉。上下级都不动。
+        oid = p.pop("OwnerId", "") or ""
+        o = org.find(k, oid) if oid else None
+        if (o is not None and (o.get("ProjectId") or "") == (p["ParentProjectId"] or "") and led_by(k, o) is None
+                and not is_director(k, o)):
+            was = lead(k, p)
+            p["LeadId"], p["LeadOutside"] = o["Id"], True
+            if was is not None and (was.get("ProjectId") or "") == p["Id"]:
+                # 在项目自己的画布上，它站到原来总管的位置，原来的总管往下挪一行（只是位置）
+                p["LeadX"], p["LeadY"] = float(was.get("X") or org.MARGIN), float(was.get("Y") or org.MARGIN)
+                was["Y"] = float(was.get("Y") or 0) + 130.0
     # 项目套成了圈：圈上的一个改成放在最上层
     for p in all_projects(k):
         seen = {id(p)}
@@ -263,14 +346,19 @@ def repair(k):
             continue
         leads.add(p["LeadId"])
         ld = lead(k, p)
-        if ld is not None:
+        # 总管属于自己的项目；用户让它「接管」的（LeadOutside）可以住在项目所在的那一层
+        if ld is not None and not (p["LeadOutside"] and (ld.get("ProjectId") or "") == (p["ParentProjectId"] or "")):
             ld["ProjectId"] = p["Id"]
+        if ld is None or (ld.get("ProjectId") or "") == p["Id"]:
+            p["LeadOutside"] = False
     for a in c["Agents"]:
         if a.get("ProjectId") and find(k, a["ProjectId"]) is None:
             a["ProjectId"] = ""
     d = director(k)
     if c["DirectorId"] and (d is None or d.get("ProjectId") or led_by(k, d) is not None):
         c["DirectorId"] = ""
+    # 大项目之间互相隔离：以前留下的跨大项目的额外授权（查看会话、找同事商量）去掉
+    prune_grants(k)
 
 
 def problems(k):
@@ -279,14 +367,14 @@ def problems(k):
     agents = _c(k)["Agents"]
     for a in agents:
         boss = org.parent(k, a)
-        led = led_by(k, a)
+        led = inside_led(k, a)
         if led is not None:
             want = outer_boss(k, led)
             if not (boss is want or org.same(boss, want)):
                 want_text = "空的（直接对你负责）" if want is None else f"「{want.get('Name')}」"
                 now_text = "空的" if boss is None else f"「{boss.get('Name')}」"
                 out.append(f"「{a.get('Name')}」是项目「{led.get('Name')}」的总管，它的上级应该是{want_text}，现在是{now_text}。")
-        elif boss is not None and (boss.get("ProjectId") or "") != (a.get("ProjectId") or ""):
+        elif boss is not None and not boss_ok(k, boss, a):
             out.append(f"「{a.get('Name')}」和它的上级「{boss.get('Name')}」不在同一个项目里。")
     d = director(k)
     if d is not None and org.parent(k, d) is not None:
@@ -303,7 +391,8 @@ def problems(k):
 # ───────────────────────── 结构改动（只从界面上调用） ─────────────────────────
 
 def _done(k, who, what):
-    """改好了：记下来、让「撤销」作废、存盘、通知各个方框。"""
+    """改好了：记下来、让「撤销」作废、存盘、通知各个方框。挪到别的大项目以后，跨大项目的额外授权一并去掉。"""
+    prune_grants(k)
     store.audit(k, who, what, "已生效")
     org.structure_changed(k)
     store.save(k)
@@ -428,6 +517,10 @@ def create(k, request):
         if r.get("BringSubs", True):
             bring = [d for d in org.descendants(k, the_lead)
                      if (d.get("ProjectId") or "") == parent_scope and led_by(k, d) is None and not is_director(k, d)]
+            stuck = [d for d in org.descendants(k, the_lead) if (d.get("ProjectId") or "") == parent_scope and led_by(k, d) is not None]
+            if stuck:
+                refuse(f"「{the_lead.get('Name')}」下面的「{stuck[0].get('Name')}」是项目「{led_by(k, stuck[0]).get('Name')}」的总管，"
+                       "带不进新项目：先处理那个项目，或者选“不带下级”。")
         busy = _busy_in(k, [the_lead] + bring + org.children(k, the_lead))
         if busy:
             refuse(busy + "。")
@@ -492,7 +585,9 @@ def move_agent(k, a, target_scope, with_subs=True) -> str:
         refuse(f"「{name}」是总监，不属于任何项目。")
     led = led_by(k, a)
     if led is not None:
-        refuse(f"「{name}」是项目「{led.get('Name')}」的总管，要挪就挪整个项目（在项目设置里改它属于哪个大项目）。")
+        refuse(f"「{name}」是项目「{led.get('Name')}」的总管，要挪就挪整个项目（在项目设置里改它属于哪个大项目）。"
+               if inside_led(k, a) is not None else
+               f"「{name}」是小项目「{led.get('Name')}」的总管，挪走了那个项目就没人管了：先让项目里的某个成员当总管，再挪它。")
     if (a.get("ProjectId") or "") == target_scope:
         refuse("它本来就在这里。")
     target = find(k, target_scope)
@@ -503,7 +598,10 @@ def move_agent(k, a, target_scope, with_subs=True) -> str:
     mine = a.get("ProjectId") or ""
     if with_subs:
         for d in org.descendants(k, a):
-            if (d.get("ProjectId") or "") != mine or led_by(k, d) is not None or is_director(k, d):
+            dl = led_by(k, d)
+            if dl is not None:
+                refuse(f"「{name}」下面的「{d.get('Name')}」是项目「{dl.get('Name')}」的总管，不能一起挪：先处理那个项目。")
+            if (d.get("ProjectId") or "") != mine or is_director(k, d):
                 refuse(f"「{name}」下面的「{d.get('Name')}」不在同一个项目里，先把上下级理顺再挪。")
             group.append(d)
     else:
@@ -556,6 +654,9 @@ def move_project(k, p, new_parent_id) -> str:
         refuse("那个大项目已经不在了。")
     if new_parent is p or any(x is new_parent for x in descendants(k, p)):
         refuse("不能把项目放进它自己或它下面的小项目里，那样会套成一个圈。")
+    out = outside_lead(k, p)
+    if out is not None:
+        refuse(f"它的总管「{out.get('Name')}」住在项目外面那一层，跟不过去：先让项目里的某个成员当总管，再挪这个项目。")
     the_lead = lead(k, p)
     busy = _busy_in(k, [the_lead])
     if busy:
@@ -581,29 +682,111 @@ def move_project(k, p, new_parent_id) -> str:
              f"它的总管「{the_lead.get('Name')}」现在直接对你负责。"))
 
 
+def _sub_leads(k, p):
+    """p 里各个小项目住在里面的总管（它们向 p 的总管汇报）。住在外面的那种是 p 的成员，上级照常，不在这里。"""
+    return [x for x in (lead(k, c) for c in children(k, p)) if x is not None and inside_led(k, x) is not None]
+
+
 def set_lead(k, p, new_lead) -> str:
-    """换项目的总管（必须是这个项目的成员）。原来的总管留在项目里，归新总管管。"""
+    """
+    换项目的总管，新总管是这个项目里面的成员。原来的总管在项目里面的，留在项目里、归新总管管；
+    原来是从外面接管的，只是不再管这个项目（它在外面那一层照旧），原来直接归它管的成员改归新总管。
+    """
     old = lead(k, p)
     if new_lead is None or new_lead is old:
         refuse("没有换。")
     if (new_lead.get("ProjectId") or "") != p["Id"] or led_by(k, new_lead) is not None:
         refuse(f"「{new_lead.get('Name')}」不是这个项目的成员。")
-    sub_leads = [x for x in (lead(k, c) for c in children(k, p)) if x is not None]
+    old_out = outside_lead(k, p) is not None
+    sub_leads = _sub_leads(k, p)
     busy = _busy_in(k, [old, new_lead] + sub_leads)
     if busy:
         refuse(busy + "。")
 
     outer = outer_boss(k, p)
     new_lead["ParentId"] = _id(outer)
-    p["LeadId"] = new_lead["Id"]
-    if old is not None:
+    p["LeadId"], p["LeadOutside"] = new_lead["Id"], False
+    if old is not None and old_out:
+        for m in _c(k)["Agents"]:
+            if m is not new_lead and m.get("ProjectId") == p["Id"] and m.get("ParentId") == old["Id"]:
+                m["ParentId"] = new_lead["Id"]
+        new_lead["X"], new_lead["Y"] = float(p.get("LeadX", org.MARGIN)), float(p.get("LeadY", org.MARGIN))
+    elif old is not None:
         old["ParentId"] = new_lead["Id"]
         old["X"], old["Y"], new_lead["X"], new_lead["Y"] = new_lead.get("X", 0.0), new_lead.get("Y", 0.0), old.get("X", 0.0), old.get("Y", 0.0)
     for x in sub_leads:
         x["ParentId"] = new_lead["Id"]
     _done(k, new_lead, f"用户让它当项目「{p.get('Name')}」的总管" + (f"（原来是「{old.get('Name')}」）" if old is not None else ""))
     return (f"项目「{p.get('Name')}」的总管换成了「{new_lead.get('Name')}」" +
-            (f"，「{old.get('Name')}」留在项目里归它管" if old is not None else "") + "。权限都没有变。")
+            ("" if old is None else
+             f"，「{old.get('Name')}」不再管这个项目（它在原来那一层照旧）" if old_out else
+             f"，「{old.get('Name')}」留在项目里归它管") + "。权限都没有变。")
+
+
+def take_over_problem(k, a, p):
+    """
+    a 能不能接管项目 p：当 p 的总管，但自己留在原来那一层（和 p 的方框在同一张画布上），两张画布上都有它。
+    可以返回 None，不行返回原因（不带句号）。
+    """
+    name = (a or {}).get("Name")
+    if a is None or not _id(a):
+        return "这个主体已经不在了"
+    if p is None or find(k, _id(p)) is None:
+        return "那个项目已经不在了"
+    if is_director(k, a):
+        return f"「{name}」是总监，最上层的项目本来就向它汇报"
+    scope = p.get("ParentProjectId") or ""
+    if (a.get("ProjectId") or "") != scope:
+        up = find(k, scope)
+        return (f"「{name}」不在{'项目外面' if up is None else '项目「' + (up.get('Name') or '') + '」里'}："
+                "只有和这个项目的方框在同一张画布上的主体能接管它")
+    led = led_by(k, a)
+    if led is p:
+        return f"「{name}」本来就是项目「{p.get('Name')}」的总管"
+    if led is not None:
+        return f"「{name}」已经是项目「{led.get('Name')}」的总管了，一个主体只当一个项目的总管"
+    return _busy_in(k, [lead(k, p), a] + _sub_leads(k, p))
+
+
+def take_over(k, a, p) -> str:
+    """
+    让 a 接管项目 p：a 当 p 的总管（p 记上 LeadOutside），自己留在原来那一层、上级不变。
+    在大项目的画布上 a 还是它自己的方框，p 的方框挂在它下面；打开 p，最上面也是 a，p 的成员归它管。
+    原来住在项目里面的总管变成普通成员、归 a 管；原来从外面接管的不再管这个项目，直接归它管的成员改归 a。
+    返回给用户看的一句话。不行时抛出 refused 的 ValueError（什么都没改）。
+    """
+    problem = take_over_problem(k, a, p)
+    if problem:
+        refuse(problem + "。")
+    name = a.get("Name")
+    old = lead(k, p)
+    old_out = outside_lead(k, p) is not None
+    sub_leads = _sub_leads(k, p)
+    p["LeadId"], p["LeadOutside"] = a["Id"], True
+    if old is not None and old_out:
+        for m in _c(k)["Agents"]:
+            if m.get("ProjectId") == p["Id"] and m.get("ParentId") == old["Id"]:
+                m["ParentId"] = a["Id"]
+    elif old is not None:
+        old["ParentId"] = a["Id"]
+        # 在这个项目自己的画布上，a 站到原来总管的位置，原来的总管挪到它下面
+        p["LeadX"], p["LeadY"] = float(old.get("X") or org.MARGIN), float(old.get("Y") or org.MARGIN)
+        inner = org.Scene(k, p["Id"])
+        old["X"], old["Y"] = org.spot_for_new_child(inner, a, old)
+    else:
+        p["LeadX"], p["LeadY"] = float(org.MARGIN), float(org.MARGIN)
+    for x in sub_leads:
+        x["ParentId"] = a["Id"]
+    # 大项目的画布上：项目的方框挂到 a 下面
+    outer = org.Scene(k, p.get("ParentProjectId") or "")
+    if outer.has(a):
+        p["X"], p["Y"] = org.spot_for_new_child(outer, a, p)
+    _done(k, a, f"用户让它接管了项目「{p.get('Name')}」，当它的总管" + (f"（原来是「{old.get('Name')}」）" if old is not None else ""))
+    return (f"「{name}」接管了项目「{p.get('Name')}」，现在是它的总管：它自己还在原来的位置，项目的方框挂在它下面；"
+            f"打开这个项目，最上面也是它。" +
+            ("" if old is None else
+             f"「{old.get('Name')}」不再管这个项目。" if old_out else
+             f"原来的总管「{old.get('Name')}」变成项目里的普通成员，归它管。") + "权限都没有变。")
 
 
 def set_director(k, d) -> str:
@@ -614,7 +797,7 @@ def set_director(k, d) -> str:
         refuse("没有换。")
     if d is not None and (d.get("ProjectId") or led_by(k, d) is not None):
         refuse(f"「{d.get('Name')}」在项目里，或者是某个项目的总管：总监要在最上层，不属于任何项目。")
-    leads = [x for x in (lead(k, p) for p in children(k, None)) if x is not None]
+    leads = _sub_leads(k, None)         # 最上层项目住在里面的总管（住在外面的那种是项目外面的主体，上级照常）
     busy = _busy_in(k, leads + [d, old])
     if busy:
         refuse(busy + "。")
@@ -646,7 +829,9 @@ def delete_question(k, p) -> str:
             ld = lead(k, q)
             if ld is None:
                 continue
-            if head is not None:
+            if outside_lead(k, q) is not None:      # 它的总管是这个项目的成员，跟着一起回到上一层，照旧管着那个小项目
+                lines += f"· 小项目「{q.get('Name')}」照旧由「{ld.get('Name')}」当总管；\n"
+            elif head is not None:
                 lines += (f"· 小项目「{q.get('Name')}」的总管「{ld.get('Name')}」改向「{head.get('Name')}」汇报："
                           f"「{head.get('Name')}」可以把任务派给它、看它的会话；\n")
             else:
@@ -665,9 +850,13 @@ def delete(k, p) -> str:
 
     up = p.get("ParentProjectId") or ""
     the_lead = lead(k, p)
+    moved_leads = _sub_leads(k, p)          # 住在小项目里面的总管改向上一层的头汇报；住在外面的那种是成员，上级照常
     # 成员回到上一层：整体平移到代表这个项目的方框那里，再把压在别人身上的挪开
-    dx = 0.0 if the_lead is None else float(p.get("X") or 0) - float(the_lead.get("X") or 0)
-    dy = 0.0 if the_lead is None else float(p.get("Y") or 0) - float(the_lead.get("Y") or 0)
+    # （总管住在外面时，它在这个项目画布上的位置记在 LeadX / LeadY 上）
+    lx, ly = ((p.get("LeadX", org.MARGIN), p.get("LeadY", org.MARGIN)) if outside_lead(k, p) is not None
+              else ((the_lead or {}).get("X"), (the_lead or {}).get("Y")))
+    dx = 0.0 if the_lead is None else float(p.get("X") or 0) - float(lx or 0)
+    dy = 0.0 if the_lead is None else float(p.get("Y") or 0) - float(ly or 0)
     for m in members:
         m["ProjectId"] = up
         m["X"] = max(0.0, float(m.get("X") or 0) + dx)
@@ -683,7 +872,7 @@ def delete(k, p) -> str:
             del lst[i]
             break
     new_outer = head_of(k, up)
-    for x in sub_leads:
+    for x in moved_leads:
         x["ParentId"] = _id(new_outer)
     scene = org.Scene(k, up)
     for m in [m for m in members if m is not the_lead] + sub_leads:

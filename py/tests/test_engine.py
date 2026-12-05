@@ -353,6 +353,48 @@ check(any("把任务交给「写手」" in l and "已完成" in l for l in tool_
       "delegate: the boss got the subordinate's reply as the tool result")
 check(not model.is_busy(k, writer["Id"]) and not model.is_busy(k, boss["Id"]), "delegate: both are idle afterwards")
 
+# 找同事商量（ask_peer）：没允许不能找；允许了就直接把话发过去、拿回回复，对方那边写明是同事、不是上级
+reset(boss, writer)
+writer["TalkIds"] = []
+msgs = run(writer, "CMD-ASK-PEER:总管:帮我看看这句诗顺不顺")
+check(any("未授权" in l for l in tool_lines(msgs)) and not boss["Messages"], "peer: without permission it cannot message a colleague")
+writer["TalkIds"] = [boss["Id"]]
+check("ask_peer" in runner.team_note(k, writer) and "「总管」" in runner.team_note(k, writer),
+      "peer: the system prompt says who it may talk to")
+reset(boss, writer)
+msgs = run(writer, "CMD-ASK-PEER:总管:帮我看看这句诗顺不顺")
+bm = boss["Messages"]
+asked_msg = next((m for m in bm if m["Role"] == "user"), {})
+check(asked_msg.get("Peer") is True and asked_msg.get("From") == "写手" and "【同事「写手」找你商量】" in asked_msg.get("Content", "")
+      and "帮我看看这句诗顺不顺" in asked_msg.get("Content", ""), "peer: the colleague got the message, marked as coming from a colleague")
+boss_reply = last_reply(bm).get("Content", "")
+check("【同事「写手」找你商量】" in boss_reply and "【上级" not in boss_reply,
+      f"peer: the colleague's model saw it as a colleague asking, not a boss's task ({boss_reply[:50]!r})")
+check(not any("【上级" in (c if isinstance(c, str) else str(c)) for _r, c in runner._history(boss)),
+      "peer: later turns do not turn it into a boss's task either")
+check(any("找「总管」商量" in l and "回复了" in l for l in tool_lines(msgs)) and last_reply(msgs).get("Content", "").startswith("工具结果"),
+      "peer: the asker got the colleague's reply as the tool result")
+check(not model.is_busy(k, writer["Id"]) and not model.is_busy(k, boss["Id"]), "peer: both are idle afterwards")
+writer["TalkIds"] = []
+# 自己的直接下级不算“同事”：说明里不会一边说是下级、一边说“不能给它们派活”
+from wp.agents import tools_team as tools_team_mod  # noqa: E402
+boss["TalkIds"] = [writer["Id"]]
+note = runner.team_note(k, boss)
+check(writer.get("ParentId") == boss["Id"] and not tools_team_mod.peers(k, boss) and "ask_peer" not in note and "delegate_task" in note,
+      "peer: a direct subordinate is never called a colleague (it gets delegated to instead)")
+boss["TalkIds"] = []
+
+# Claude Code 驱动的主体：权限开了、工作目录没选时，说明里写清楚缺的是工作目录（免得以为是权限没生效）
+from wp.connect import claude_code as cc_mod  # noqa: E402
+no_dir = model.new_agent("没目录的", FullLocal=True, AllowCommands=True, WorkDir="")
+tools_none = cc_mod.tools_for(no_dir)
+note_none = cc_mod.role_text(k, no_dir, tools_none, str(work))
+with_dir = model.new_agent("有目录的", FullLocal=True, AllowCommands=True, WorkDir=str(work))
+tools_some = cc_mod.tools_for(with_dir)
+note_some = cc_mod.role_text(k, with_dir, tools_some, str(work))
+check(not tools_none and "还没有给你选工作目录" in note_none and "Bash" in tools_some and "还没有给你选工作目录" not in note_some,
+      "claude code: with permissions on but no work folder, it is told exactly that (and gets the tools once a folder is set)")
+
 c["RequireReview"] = True
 c["SendBackLimit"] = 10
 reset(boss, writer)
@@ -642,7 +684,56 @@ check(tools_files.ask(k, boss, "想做点什么", "细节", cancel=gone_ev) == "
       "confirm: a stopped turn gets no dialog and counts as refused")
 live_ev = threading.Event()
 answer[0] = "允许这一次"
+att0 = k.runtime.get("attention_asked", 0)
 check(tools_files.ask(k, boss, "想做点什么", "细节", cancel=live_ev) == "allow", "confirm: with a live turn the user's answer counts")
+check(k.runtime.get("attention_asked", 0) == att0 + 1, "confirm: an AI waiting for you calls the workbench to the front")
+from wp.ui import dialogs as dialogs_mod  # noqa: E402
+dialogs_mod.ask(k, "普通的框", "你自己点开的操作")
+check(k.runtime.get("attention_asked", 0) == att0 + 1, "confirm: ordinary dialogs you opened yourself do not")
+# 叫到前面：最小化了就还原（原来最大化的照旧最大化），确认框放在所有窗口最上面
+from PySide6 import QtCore as _QtCore  # noqa: E402
+_win = QtWidgets.QMainWindow()
+_win.resize(500, 400)
+_win.showMaximized()
+app.processEvents()
+_win.setWindowState(_win.windowState() | _QtCore.Qt.WindowState.WindowMinimized)
+app.processEvents()
+
+
+class _KW:
+    window = _win
+
+
+_box = QtWidgets.QMessageBox(_win)
+was_min = _win.isMinimized()
+dialogs_mod.get_attention(_KW, _box)
+app.processEvents()
+check(was_min and not _win.isMinimized() and _win.isMaximized()
+      and bool(_box.windowFlags() & _QtCore.Qt.WindowType.WindowStaysOnTopHint),
+      "attention: a minimized workbench comes back (still maximized) and the confirm box stays on top")
+_box.deleteLater()
+_win.close()
+_win.deleteLater()
+
+# 插话：它正在等下级交回来时，那行小字写清楚“等那边交回结果才会看到”
+_ctx_boss = run_context.RunContext(k)
+_live_boss = run_context.LiveRun(k, boss, _ctx_boss)
+_live_sub = run_context.LiveRun(k, writer, _ctx_boss.child())
+_running = runner._state(k)["running"]
+_running["test-boss"], _running["test-sub"] = _live_boss, _live_sub
+try:
+    _note = _live_boss.add("先做架构图", False, False)
+    _live_boss.delivered(_note)
+    check("等「写手」做完交下去的事" in _note["line"]["Content"] and "才会看到" in _note["line"]["Content"],
+          "steer: while waiting on a subordinate, the note says it will be read once that comes back")
+    del _running["test-sub"]
+    _note2 = _live_boss.add("再说一句", False, False)
+    _live_boss.delivered(_note2)
+    check(_note2["line"]["Content"] == "✉ 这句插话交给它了", "steer: otherwise the note stays as before")
+finally:
+    _running.pop("test-boss", None)
+    _running.pop("test-sub", None)
+    reset(boss)
 
 # 停止开关：挂在上一级下面
 parent = run_context.Cancel()

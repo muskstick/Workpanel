@@ -122,7 +122,7 @@ def ensure(k):
                 if w.get(key) is None:
                     w[key] = ""
     for a in c["Agents"]:
-        for key in ("Messages", "ExtraViewIds", "McpServerIds", "Servers"):
+        for key in ("Messages", "ExtraViewIds", "TalkIds", "McpServerIds", "Servers"):
             if not isinstance(a.get(key), list):
                 a[key] = []
         for key in ("Name", "Role", "AiId", "ParentId", "ProjectId", "WorkDir", "AcpSessionId", "AcpSessionAi"):

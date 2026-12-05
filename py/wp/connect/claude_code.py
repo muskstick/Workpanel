@@ -459,6 +459,13 @@ def role_text(k, agent, tools, cwd):
     if not tools:
         lines.append("在这里你只能对话，不能读写文件或运行命令。" if not (servers + panel).strip()
                      else "在这里你不能读写用户电脑上的文件，也不能在用户电脑上运行命令。")
+        if fence.work_dir_of(agent) is None and (fence.files_level(agent) >= 1 or fence.commands(agent)):
+            # 权限开了、工作目录没选：说清楚缺的是哪一样，免得它（和用户）以为是权限没生效
+            lines.append("原因：用户已经给你开了" + ("操作文件" if fence.files_level(agent) >= 1 else "") +
+                         ("和" if fence.files_level(agent) >= 1 and fence.commands(agent) else "") +
+                         ("运行命令" if fence.commands(agent) else "") +
+                         "的权限，但还没有给你选工作目录（或者选的文件夹已经不在了），没有工作目录时这些工具都不会给你。"
+                         "需要这些工具时，请直接告诉用户：到「AI 团队」→「AI 明细」→「工作目录」给你选一个文件夹，改好后重新交代一次就行。")
     elif agent.get("FullLocal"):
         lines.append(f"工作台的限制：你的文件工具（Read、Edit 等）只能访问工作目录 {cwd} 里的文件，密钥类文件（.env、.pem 等）除外；"
                      "命令不受这个限制。" + FULL_LOCAL_NOTE)

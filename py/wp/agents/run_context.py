@@ -217,8 +217,24 @@ class LiveRun:
             self.inbox[0:0] = list(notes)
             self.arrived.set()
 
+    def waiting_on(self):
+        """它这会儿在等谁：它交下去（派活、找同事商量）、还没交回来的那些主体（同一件事里深一层、还在跑的）。"""
+        st = self.k.runtime.get("runner") or {}
+        running = list((st.get("running") or {}).values())
+        return [o.agent for o in running
+                if o is not self and getattr(o, "ctx", None) is not None and o.ctx.root is self.ctx.root and o.ctx.depth == self.ctx.depth + 1]
+
     def delivered(self, note):
-        note["line"]["Content"] = "✉ 已经打断，这句话交给它了" if note["interrupt"] else "✉ 这句插话交给它了"
+        waiting = [] if note["interrupt"] else self.waiting_on()
+        if note["interrupt"]:
+            text = "✉ 已经打断，这句话交给它了"
+        elif waiting:
+            # 交给它了，但它卡在“等下级交回来”这一步上：那一步完了它才会看到（别让人以为它没收到）
+            names = "、".join(f"「{a.get('Name', '')}」" for a in waiting)
+            text = f"✉ 这句插话交给它了。它正在等{names}做完交下去的事，等那边交回结果，它才会看到这句话"
+        else:
+            text = "✉ 这句插话交给它了"
+        note["line"]["Content"] = text
         note["settled"] = True
         self._changed(note["line"])
 
@@ -252,6 +268,7 @@ class RunContext:
         self.live = live
         self._owned = owned
         self.from_agent = None          # 把这件事交下来的上级（dict）；None = 用户本人
+        self.peer = False               # 这一轮是同事找它商量（ask_peer），不是上级交代的任务
 
     def child(self):
         """交给下级的那一轮：同一个停止开关、同一件事，层数加一。"""
@@ -265,6 +282,7 @@ class RunContext:
         ctx = RunContext(self.k, cancel=Cancel(self.cancel), root=self.root, depth=self.depth, job=self.job,
                          grants=self.grants, live=self.live, owned=True)
         ctx.from_agent = self.from_agent
+        ctx.peer = self.peer
         return ctx
 
     def close(self):

@@ -282,6 +282,9 @@ def decide(body, is_claude, from_claude_code=False):
         if "CMD-TELL-WRITER:" in text:
             task = text.split("CMD-TELL-WRITER:", 1)[1].strip()
             return ("tool", "delegate_task", {"agent": "写手", "task": task})
+        if "CMD-ASK-PEER:" in text:          # CMD-ASK-PEER:<colleague>:<message>
+            who, _, said = text.split("CMD-ASK-PEER:", 1)[1].strip().partition(":")
+            return ("tool", "ask_peer", {"agent": who.strip(), "message": said.strip()})
         for marker, name, args in COMMANDS:
             if marker in text:
                 return ("tool", name, args)

@@ -395,8 +395,11 @@ def ask(k, a, what, detail, offer_all=False, all_text="本轮的文件修改都�
     kwargs = {"default": deny, "danger": True, "detail": body if len(body) > 3000 else None}
     try:
         import inspect
-        if cancel is not None and "cancel" in inspect.signature(dialogs.ask).parameters:
+        params = inspect.signature(dialogs.ask).parameters
+        if cancel is not None and "cancel" in params:
             kwargs["cancel"] = cancel       # 这一轮结束了，确认框自己关掉、按拒绝算
+        if "attention" in params:
+            kwargs["attention"] = True      # AI 在等你点头：把工作台叫到前面、任务栏闪烁
     except (TypeError, ValueError):
         pass
     answer = dialogs.ask(k, "需要你的确认", text, buttons, **kwargs)

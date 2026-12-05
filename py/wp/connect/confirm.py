@@ -43,6 +43,11 @@ def ask(k, agent, what, detail, offer_all=False, all_text="本轮的文件修改
     kwargs = {"default": "拒绝", "danger": True, "detail": detail if len(detail) > 3000 else None}
     if cancel is not None and _supports_cancel(dialogs.ask):
         kwargs["cancel"] = cancel
+    try:
+        if "attention" in inspect.signature(dialogs.ask).parameters:
+            kwargs["attention"] = True      # AI 在等你点头：把工作台叫到前面、任务栏闪烁
+    except (TypeError, ValueError):
+        pass
     answer = dialogs.ask(k, title, text, buttons, **kwargs)
     if cancel is not None and cancel.is_set():
         return DENY

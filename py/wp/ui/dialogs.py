@@ -33,6 +33,35 @@ def _on_ui(k, fn):
     return box[0]
 
 
+def get_attention(k, box=None):
+    """
+    AI 在等你点头：把工作台叫到你眼前。最小化了就还原（原来是最大化的照旧最大化），放到最前面，
+    任务栏图标一直闪到你切回工作台（Windows 不让后台程序直接抢走焦点，所以靠闪烁提醒）；
+    确认框本身放在所有窗口最上面，工作台被别的程序挡住时也看得见。
+    """
+    win = getattr(k, "window", None)
+    if win is not None:
+        try:
+            if win.isMinimized():
+                win.setWindowState(win.windowState() & ~QtCore.Qt.WindowState.WindowMinimized)
+                win.show()
+            win.raise_()
+            win.activateWindow()
+            QtWidgets.QApplication.alert(win, 0)        # 0 = 一直闪，直到工作台窗口被激活
+        except RuntimeError:
+            pass        # 窗口正在关
+    if box is not None:
+        box.setWindowFlag(QtCore.Qt.WindowType.WindowStaysOnTopHint, True)
+
+        def front():
+            try:
+                box.raise_()
+                box.activateWindow()
+            except RuntimeError:
+                pass
+        QtCore.QTimer.singleShot(0, front)              # 框显示出来以后再放到最前面
+
+
 def _close_when(box, cancel):
     """cancel（threading.Event）一旦被设上（比如 AI 这一轮被停下了），就把还开着的框关掉，当作没点。"""
     if cancel is None:
@@ -43,17 +72,24 @@ def _close_when(box, cancel):
     timer.start()
 
 
-def ask(k, title, text, buttons=("确定", "取消"), default=None, danger=False, detail=None, cancel=None):
-    """弹一个框，返回用户点的按钮文字；直接关掉框（或 cancel 被设上）返回 None。"""
+def ask(k, title, text, buttons=("确定", "取消"), default=None, danger=False, detail=None, cancel=None, attention=False):
+    """
+    弹一个框，返回用户点的按钮文字；直接关掉框（或 cancel 被设上）返回 None。
+    attention：AI 干活时等你点头的框——把工作台叫到前面、任务栏闪烁、框放在最上面（见 get_attention）。
+    """
     if cancel is not None and cancel.is_set():
         return None
     auto = k.runtime.get("auto_answer")
     if auto is not None:
+        if attention:
+            k.runtime["attention_asked"] = k.runtime.get("attention_asked", 0) + 1     # 测试用：数一数要过几次注意
         return auto(title, text, list(buttons))
 
     def show():
         box = QtWidgets.QMessageBox(_parent(k))
         _close_when(box, cancel)
+        if attention:
+            get_attention(k, box)
         box.setObjectName("Ask")
         box.setWindowTitle(title)
         box.setText(text)

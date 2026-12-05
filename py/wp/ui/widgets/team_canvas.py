@@ -109,9 +109,14 @@ class Node(QtWidgets.QFrame):
             self.badge.setToolTip("管所有最上层的项目")
         else:
             led = projects.led_by(k, a)
-            if led is not None:
+            if led is not None and via is None and scene.lead_in(a) is None and led.get("Id") != a.get("ProjectId"):
+                # 住在这一层、接管了下面一个小项目的总管：在这里它是自己的方框，项目方框挂在它下面
+                badge = "📂 " + (led.get("Name") or "") + " 总管"
+                self.badge.setToolTip(f"它在这一层，同时是项目「{led.get('Name')}」的总管：项目的方框挂在它下面，打开那个项目最上面也是它")
+            elif led is not None:
                 badge = ("📂 " + (led.get("Name") or "")) if via is not None else "总管"
-                self.badge.setToolTip(f"代表项目「{led.get('Name')}」：双击打开这个项目的团队" if via is not None else f"项目「{led.get('Name')}」的总管")
+                self.badge.setToolTip(f"代表项目「{led.get('Name')}」：双击打开这个项目的团队" if via is not None else
+                                      f"项目「{led.get('Name')}」的总管" + ("（它住在上一层，这里也画出来）" if scene.lead_in(a) is not None else ""))
         self.badge.setText(badge)
         self.badge.setVisible(bool(badge))
         # 完全放开了的主体在方框上标出来，一眼就能看到哪几个是不问你就动手的
@@ -185,6 +190,70 @@ class Node(QtWidgets.QFrame):
         if self.surface.moving is not None or self.surface.linking is not None:
             return
         self.open_menu(e.globalPos())
+
+
+class ProjectBox(Node):
+    """
+    项目方框（objectName "Project_<项目编号>"）：总管住在这一层的小项目。总管自己另有方框，项目方框挂在它下面。
+    不是主体：按住拖动可以移动，双击（或右键「打开」）打开那个项目的团队；把别的主体的圆点拖到上面可以让它接管。
+    """
+
+    def __init__(self, surface, project_id):
+        super().__init__(surface, project_id)
+        self.project_id = project_id
+        self.setObjectName("Project_" + project_id)
+
+    def project(self):
+        return projects.find(self.surface.k, self.project_id)
+
+    def agent(self):
+        return None
+
+    def update_project(self, p, picked=False):
+        k = self.surface.k
+        ld = projects.lead(k, p)
+        inner = int((org.NODE_W - 24) * (self.zoom or 1.0))
+        self.name.setText(self.name.fontMetrics().elidedText("📂 " + (p.get("Name") or ""), QtCore.Qt.TextElideMode.ElideRight, inner))
+        self.badge.setText("总管")
+        self.badge.setVisible(True)
+        self.badge.setToolTip("这个项目的总管")
+        self.full.setVisible(False)
+        gap = self.row.spacing()
+        self.role.setText(self.role.fontMetrics().elidedText((ld or {}).get("Name") or "（还没有总管）", QtCore.Qt.TextElideMode.ElideRight,
+                                                            max(10, inner - self.badge.sizeHint().width() - gap)))
+        self.setToolTip(f"项目「{p.get('Name')}」，总管是「{(ld or {}).get('Name')}」（就是上面连着的那个方框）。"
+                        "双击打开这个项目的团队；按住拖动可以移动位置。")
+        self.setAccessibleName("项目 " + (p.get("Name") or ""))
+        self.setAccessibleDescription("")
+        if (self.property("picked") == "true") != picked:
+            self.setProperty("picked", "true" if picked else "false")
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def pick(self):
+        pass
+
+    def open_menu(self, global_pos=None):
+        p = self.project()
+        return team_menu.show_project_menu(self.surface.view, p, global_pos) if p is not None else None
+
+    def mousePressEvent(self, e):
+        if e.button() != QtCore.Qt.MouseButton.LeftButton:
+            e.ignore()
+            return
+        p = self.project()
+        if p is not None:
+            self.surface.node_pressed(p, self._at(e))
+        e.accept()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() != QtCore.Qt.MouseButton.LeftButton:
+            e.ignore()
+            return
+        self.surface.end_drag(None)
+        pid = self.project_id
+        self.surface.k.later(lambda: self.surface.view.show_team(pid))
+        e.accept()
 
 
 class Dot(QtWidgets.QWidget):
@@ -296,7 +365,7 @@ class Surface(QtWidgets.QWidget):
         view = self.view
         self.scene = sc = org.Scene(self.k, view.focus.scope)
         view.refresh_banner()
-        if self.moving is not None and not sc.has(self.moving):
+        if self.moving is not None and not (sc.has(self.moving) or sc.is_project(self.moving)):
             self.end_drag(None)
         if self.linking is not None and not sc.has(self.linking):
             self.end_drag(None)
@@ -324,6 +393,19 @@ class Surface(QtWidgets.QWidget):
             elif dot is not None:
                 self._drop(self.dots.pop(aid))
             self.place(aid, sc.x(a), sc.y(a))
+        # 项目方框（总管住在这一层的小项目）：和主体的方框放在同一个表里，编号不会撞
+        for p in sc.projects:
+            pid = p.get("Id") or ""
+            alive.add(pid)
+            node = self.nodes.get(pid)
+            if not isinstance(node, ProjectBox):
+                if node is not None:
+                    self._drop(node)
+                node = self.nodes[pid] = ProjectBox(self, pid)
+            node.set_zoom(z)
+            node.update_project(p, self.moving is p)
+            node.show()
+            self.place(pid, sc.x(p), sc.y(p))
         for aid in [x for x in self.nodes if x not in alive]:
             self._drop(self.nodes.pop(aid))
         for aid in [x for x in self.dots if x not in alive]:
@@ -352,23 +434,23 @@ class Surface(QtWidgets.QWidget):
 
     def fit(self):
         """画布至少 2400×1600（画布坐标）；有方框跑到外面时撑大，免得滚动条够不着它。部件的大小 = 画布 × 缩放。"""
-        boxes = self.scene.boxes
+        boxes = self.scene.items()
         w = max(org.CANVAS_W, max((self.scene.x(a) for a in boxes), default=0) + org.NODE_W + 200)
         h = max(org.CANVAS_H, max((self.scene.y(a) for a in boxes), default=0) + org.NODE_H + DOT + 200)
         z = self.z
         self.resize(round(w * z), round(h * z))
 
     def lines(self):
-        """每条连线：(下级, 上级, 曲线, 是不是跟着项目走的那种)。"""
+        """每条连线：(下级, 上级, 曲线, 是不是跟着项目走的那种)。项目方框连到它的总管，下级是那个项目（dict）。"""
         sc = self.scene
         out = []
-        for child in sc.boxes:
+        for child in sc.items():
             boss = sc.parent_in(child)
             if boss is None:
                 continue
             frm = QtCore.QPointF(sc.x(boss) + org.NODE_W / 2, sc.y(boss) + org.NODE_H)
             to = QtCore.QPointF(sc.x(child) + org.NODE_W / 2, sc.y(child))
-            out.append((child, boss, curve(frm, to), projects.led_by(self.k, child) is not None))
+            out.append((child, boss, curve(frm, to), sc.is_project(child) or projects.inside_led(self.k, child) is not None))
         return out
 
     def paintEvent(self, e):
@@ -406,7 +488,11 @@ class Surface(QtWidgets.QWidget):
             else:
                 child, boss, managed = hit
                 led = projects.led_by(self.k, child)
-                text = (f"「{child.get('Name')}」是项目「{(led or {}).get('Name')}」的总管，向「{boss.get('Name')}」汇报。这条线跟着项目走，在团队设置里改项目放在哪里。"
+                text = (f"「{boss.get('Name')}」是项目「{child.get('Name')}」的总管：它在这一层，项目挂在它下面。"
+                        "要换总管，从别的主体的圆点拖到项目方框上选「接管」，或者打开项目、右键里面的成员选「设为总管」。"
+                        if self.scene.is_project(child) else
+                        f"「{child.get('Name')}」是项目「{(led or {}).get('Name')}」的总管，向「{boss.get('Name')}」汇报。"
+                        "这条线跟着项目走：要让别的主体管这个项目，从它的圆点拖到项目的方框上选「接管」。"
                         if managed else f"「{boss.get('Name')}」是「{child.get('Name')}」的上级。双击断开。")
                 QtWidgets.QToolTip.showText(e.globalPos(), text, self)
             return True
@@ -420,7 +506,8 @@ class Surface(QtWidgets.QWidget):
         self.drag_started = False
         self.moving = a
         self.grab = QtCore.QPointF(pos.x() - self.scene.x(a), pos.y() - self.scene.y(a))
-        self.view.select(a)
+        if not self.scene.is_project(a):        # 项目方框不是主体：只拖动，不选中
+            self.view.select(a)
 
     def dot_pressed(self, a, pos):
         self.down_at = self.link_end = QtCore.QPointF(pos)
@@ -484,7 +571,7 @@ class Surface(QtWidgets.QWidget):
         self.linking = self.moving = None
         self.drag_started = False
         if frm is not None and drop is not None:
-            other = self.agent_at(drop, frm)
+            other = self.agent_at(drop, frm) or self.project_at(drop)
             if other is not None:
                 team_menu.ask_link(self.view, frm, other)
             elif started:
@@ -504,9 +591,17 @@ class Surface(QtWidgets.QWidget):
                 return a
         return None
 
+    def project_at(self, pos):
+        """pos 落在哪个项目方框上（总管住在这一层的小项目）；没有就是 None。"""
+        sc = self.scene
+        for p in reversed(sc.projects):
+            if sc.x(p) <= pos.x() <= sc.x(p) + org.NODE_W and sc.y(p) <= pos.y() <= sc.y(p) + org.NODE_H:
+                return p
+        return None
+
     def break_line(self, child, boss):
         """双击连线：断开（跟着项目走的那种断不开）。"""
-        if projects.led_by(self.k, child) is not None:
+        if self.scene.is_project(child) or projects.inside_led(self.k, child) is not None:
             return
         self.view.set_tip(self.view.focus.break_link(child, boss))
 

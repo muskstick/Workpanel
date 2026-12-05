@@ -160,7 +160,7 @@ def new_section(name="新栏目", icon="📁") -> dict:
 
 def new_agent(name="新主体", **extra) -> dict:
     a = {"Id": new_id(), "Name": name, "Role": "", "AiId": "", "ParentId": "", "ProjectId": "", "X": 0.0, "Y": 0.0,
-         "ExtraViewIds": [], "McpServerIds": [], "Servers": [], "AcpSessionId": "", "AcpSessionAi": "",
+         "ExtraViewIds": [], "TalkIds": [], "McpServerIds": [], "Servers": [], "AcpSessionId": "", "AcpSessionAi": "",
          "CodeAccess": "None", "WorkDir": "", "AllowCommands": False, "FullLocal": False,
          "PanelAccess": False, "CanCreateSubordinates": False, "Messages": []}
     a.update(extra)
@@ -185,7 +185,7 @@ def new_server(name="新的服务器") -> dict:
 
 
 def new_project(name="新项目") -> dict:
-    return {"Id": new_id(), "Name": name, "Folder": "", "LeadId": "", "ParentProjectId": "", "X": 0.0, "Y": 0.0}
+    return {"Id": new_id(), "Name": name, "Folder": "", "LeadId": "", "ParentProjectId": "", "LeadOutside": False, "X": 0.0, "Y": 0.0}
 
 
 def new_schedule(name="新的定时任务") -> dict:

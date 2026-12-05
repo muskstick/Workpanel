@@ -1,5 +1,6 @@
 """
-团队里的工具（和 C# 版 AgentTools.Team.cs 一样）：查看会话、把任务交给直接下级、验收 / 打回下级的汇报、申请新建下级。
+团队里的工具（和 C# 版 AgentTools.Team.cs 一样）：查看会话、把任务交给直接下级、验收 / 打回下级的汇报、申请新建下级；
+再加上 C# 版没有的：找用户允许它找的同事商量（ask_peer）。
 这几样不碰用户的文件，所以 Claude Code 驱动的主体也通过工作台自带的通道拿到它们。
 """
 from wp.agents import team_util, tools_files
@@ -46,6 +47,15 @@ def team_tools(k, a):
                             "同一件事打回的次数有上限，到了上限整件事会停下来交给用户。",
                             _p("agent", "string", "直接下级的名称", True),
                             _p("problems", "string", "哪里不行、要怎么改，写具体", True)))
+    # 用户允许它直接找的同事（「AI 明细」里勾的）：不经过上级，直接把话发给对方、拿回对方的回复
+    allowed = peers(k, a)
+    if allowed:
+        names = "、".join(f"「{x.get('Name', '')}」" for x in allowed)
+        tools.append(define("ask_peer",
+                            f"直接找一位同事商量：把话发给它，等它回复（用户允许你找的：{names}）。对方不是你的下级，"
+                            "它按自己的职责和判断回复，不需要你验收；它看不到你和用户的对话，所以背景要写清楚。",
+                            _p("agent", "string", "同事的名称", True),
+                            _p("message", "string", "要对它说的话：想问什么、请它看什么、背景是什么", True)))
     if a.get("CanCreateSubordinates"):
         tools.append(define("create_subordinate",
                             "申请新建一个你的直接下级，用来分担任务。用户会先看到并决定是否同意。"
@@ -111,7 +121,7 @@ def read_session(k, a, args, ctx):
     lines = [f"「{name}」的会话，共 {len(every)} 条，下面是最近的 {len(shown)} 条："]
     for m in shown:
         role = m.get("Role")
-        who = (("用户" if not m.get("From") else f"上级 {m['From']}") if role == "user"
+        who = (("用户" if not m.get("From") else f"同事 {m['From']}" if m.get("Peer") else f"上级 {m['From']}") if role == "user"
                else "（操作）" if role == "tool" else name)
         lines.append(f"[{_time(m)}] {who}：{m.get('Content', '')}")
     return tools_files.ok("\n".join(lines) + "\n", f"读到 {len(shown)} 条")
@@ -225,6 +235,56 @@ def send_back(k, a, args, ctx):
     item["awaiting"] = True
     return tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）") + review_footer(k, item),
                           f"「{name}」改好后又汇报了，等你验收")
+
+
+# ───────────────────────── 找同事商量 ─────────────────────────
+
+def peers(k, a):
+    """
+    用户允许 a 直接找的那些主体（a 的 TalkIds，还在的；不含它自己；只算同一个大项目里的，大项目之间互相隔离）。
+    它自己的直接下级不算“同事”：那是给它派活的（delegate_task），不然说明里一边说是下级、一边说“不能派活”，模型会糊涂。
+    """
+    from wp.agents import projects
+    out = []
+    for pid in (a or {}).get("TalkIds") or []:
+        t = model.find_agent(k, pid)
+        if (t is not None and t.get("Id") != a.get("Id") and all(x is not t for x in out) and projects.same_team(k, a, t)
+                and t.get("ParentId") != a.get("Id")):
+            out.append(t)
+    return out
+
+
+def ask_peer(k, a, args, ctx):
+    """
+    直接找一位同事商量：对方用自己的权限、按自己的职责做这一轮（改文件、运行命令照样按对方的设置问用户），回复交回来。
+    只能找用户在「AI 明细」里允许它找的；对方正忙（包括正等着它这边回复）时不找，免得互相等成死结。
+    """
+    from wp.agents import run_context, runner
+    wanted = _s(args, "agent") or ""
+    target = team_util.by_name(k, wanted)
+    allowed = peers(k, a)
+    if target is None or not any(x is target for x in allowed):
+        names = "、".join(f"「{x.get('Name', '')}」" for x in allowed) or "（没有）"
+        return tools_files.fail(f"用户没有允许你直接找「{wanted}」。你能直接找的：{names}。确实需要的话，请告诉用户到「AI 团队」里给你开。",
+                                "未授权")
+    message = (_s(args, "message") or "").strip()
+    if not message:
+        return tools_files.fail("需要 message（要对它说的话）。", "参数不完整")
+    if ctx.depth >= MAX_DEPTH:
+        return tools_files.fail("这件事已经转了太多层，请自己完成或把结果报给上级。", "层级过深")
+    name = target.get("Name", "")
+    if model.is_busy(k, target.get("Id")):
+        return tools_files.fail(f"「{name}」正在忙（在处理别的事，或者正等着你这边的回复），现在找不了它。可以稍后再找，或者先自己往下做。",
+                                "对方正忙")
+    text = (f"【同事「{a.get('Name', '')}」找你商量】\n{message}\n\n"
+            "（它不是你的上级：按你自己的职责和判断回复，你的回复会直接交给它。）")
+    try:
+        reply = runner.run_and_wait(k, target["Id"], text, from_name=a.get("Name", ""), ctx=ctx, peer=True)
+    except Exception as e:
+        if run_context.is_stop(e) or ctx.cancel.is_set():
+            raise
+        return tools_files.fail(f"「{name}」没能回复：{e}", "对方出错了")
+    return tools_files.ok(reply if (reply or "").strip() else "（对方没有给出文字回复）", f"「{name}」回复了")
 
 
 # ───────────────────────── 新建下级 ─────────────────────────

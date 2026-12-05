@@ -18,7 +18,7 @@ import threading
 from wp.agents import panel_tools, run_context, tools_commands, tools_files, tools_team
 from wp.core import model, store
 
-TEAM = ("list_sessions", "read_session", "delegate_task", "create_subordinate", "accept_report", "send_back")
+TEAM = ("list_sessions", "read_session", "delegate_task", "create_subordinate", "accept_report", "send_back", "ask_peer")
 
 
 def _module(name):
@@ -162,6 +162,7 @@ def describe(k, name, args):
         "create_subordinate": lambda: f"申请新建下级「{s('name')}」",
         "accept_report": lambda: f"验收通过「{s('agent')}」的汇报",
         "send_back": lambda: f"打回「{s('agent')}」的汇报：{clip(s('problems'), 60)}",
+        "ask_peer": lambda: f"找「{s('agent')}」商量：{clip(s('message'), 60)}",
         "list_files": lambda: f"列出文件夹 {tools_files.show(s('path'))}",
         "read_file": lambda: f"读取文件 {s('path')}",
         "search_text": lambda: f"搜索“{clip(s('query'), 40)}”",
@@ -277,6 +278,7 @@ def _dispatch(k, a, name, args, ctx, parse_error=None):
         "create_subordinate": tools_team.create_subordinate,
         "accept_report": tools_team.accept_report,
         "send_back": tools_team.send_back,
+        "ask_peer": tools_team.ask_peer,
         "list_files": lambda k_, a_, args_, ctx_: tools_files.list_files(k_, a_, args_),
         "read_file": lambda k_, a_, args_, ctx_: tools_files.read_file(k_, a_, args_),
         "search_text": lambda k_, a_, args_, ctx_: tools_files.search_text(k_, a_, args_),

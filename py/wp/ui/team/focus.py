@@ -216,7 +216,7 @@ class Focus:
         before, after = step.get("Before") or {}, step.get("After") or {}
         restored, kept = set(), 0
         sc = self.scene()
-        for a in sc.boxes:
+        for a in sc.items():                                # 主体的方框和项目方框
             aid = a.get("Id") or ""
             if aid not in before or aid not in after:
                 continue                                    # 之后才新建的
@@ -228,7 +228,7 @@ class Focus:
             restored.add(id(a))
         # 挪回去的方框彼此不会压在一起（排之前就是这样摆的）；别的方框（新建的、你拖过的）要是被压住了，挪到旁边空地
         shifted = []
-        for a in [a for a in sc.boxes if id(a) not in restored]:
+        for a in [a for a in sc.items() if id(a) not in restored]:
             if not org.is_free(sc, sc.x(a), sc.y(a), a):
                 x, y = org.free_spot(sc, sc.x(a), sc.y(a), a)
                 sc.move(a, x, y)
@@ -247,7 +247,7 @@ class Focus:
             if problem:
                 return "没有改：" + problem + "。"
         else:
-            led = projects.led_by(k, sub)
+            led = projects.inside_led(k, sub)
             if led is not None:
                 return f"没有改：「{sub.get('Name')}」是项目「{led.get('Name')}」的总管，它的上级跟着项目走（在「AI 项目表」里改项目放在哪里）。"
         old = org.parent(k, sub)
@@ -288,7 +288,7 @@ class Focus:
             if boss is not None:
                 why = projects.link_problem(k, boss, sub)
             else:
-                led = projects.led_by(k, sub)
+                led = projects.inside_led(k, sub)
                 why = f"它是项目「{led.get('Name')}」的总管，上级跟着项目走" if led is not None else None
             if why:
                 skipped.append(f"「{sub.get('Name')}」（{why}）")
@@ -415,6 +415,19 @@ def lead_question(k, p, nxt) -> str:
     return (f"确定让「{nxt.get('Name')}」当项目「{p.get('Name')}」的总管吗？\n\n" +
             (f"「{old.get('Name')}」留在项目里，改归「{nxt.get('Name')}」管；" if old is not None else "") +
             f"「{nxt.get('Name')}」向{'「' + (outer.get('Name') or '') + '」' if outer is not None else '你'}汇报，小项目的总管改向它汇报。权限都不变。")
+
+
+def take_over_question(k, a, p) -> str:
+    """让 a 接管项目 p（当 p 的总管，自己留在原来那一层，两张画布上都有它）之前问的话。"""
+    name = a.get("Name") or ""
+    old = projects.lead(k, p)
+    text = (f"确定让「{name}」接管项目「{p.get('Name')}」、当它的总管吗？\n\n"
+            f"「{name}」自己留在原来的位置（上级不变），项目的方框挂到它下面；打开这个项目，最上面也是它，项目里的成员归它管。\n")
+    if old is not None and projects.outside_lead(k, p) is not None:
+        text += f"原来的总管「{old.get('Name')}」不再管这个项目，直接归它管的成员改归「{name}」。\n"
+    elif old is not None:
+        text += f"原来的总管「{old.get('Name')}」变成项目里的普通成员，归「{name}」管（之后不想要它可以删掉）。\n"
+    return text + "\n权限、工作目录和会话都不变。"
 
 
 def director_question(k, d) -> str:

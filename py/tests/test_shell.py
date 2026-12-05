@@ -336,6 +336,38 @@ check("上级「老板」交给它的任务" in whos, "chat: a task from a boss 
 err = [w for w in find_all("Txt", QtWidgets.QLabel, chat) if w.text() == "出错了：网络断了"]
 check(err and err[0].palette().color(err[0].foregroundRole()).name().upper() == "#C8372D", "chat: an error message is red")
 
+# AI 写的 Markdown：按样式显示，不露出符号；我自己说的话照原样
+md_text = "## 结论\n这是**重点**，用 `BlzSetUnitMaxHP`。\n\n| 问题 | 办法 |\n|---|---|\n| A | B |\n\n- 一\n- 二"
+md_reply = model.new_message("assistant", md_text, AiName=lead["Name"])
+lead["Messages"].append(model.new_message("user", "我写的 **星号** 原样"))
+lead["Messages"].append(md_reply)
+k.bus.emit("messages-changed", lead["Id"])
+pump()
+
+
+def md_label():
+    return next((w for w in find_all("Txt", QtWidgets.QLabel, chat) if visible(w) and getattr(w, "raw", lambda: "")() == md_reply["Content"]), None)
+
+
+lbl = md_label()
+check(lbl is not None and lbl.textFormat() == QtCore.Qt.TextFormat.RichText and "<b>重点</b>" in lbl.text() and "<table" in lbl.text()
+      and "**" not in lbl.text() and "##" not in lbl.text() and "|---|" not in lbl.text(),
+      "chat: an AI reply in Markdown is shown formatted (heading, bold, code, table, list), without the symbols")
+check(lbl is not None and 0 < lbl.sizeHint().width() <= 720, "chat: a formatted reply still sizes its bubble sensibly")
+check("我写的 **星号** 原样" in texts(), "chat: my own message is shown exactly as typed")
+md_reply["Content"] += "\n\n还没写完的**粗"
+k.bus.emit("message-updated", lead["Id"], md_reply)
+pump()
+check(md_label() is not None and "**粗" in md_label().text(), "chat: while streaming, an unfinished mark shows as typed")
+md_reply["Content"] += "体**"
+k.bus.emit("message-updated", lead["Id"], md_reply)
+pump()
+check(md_label() is not None and "<b>粗体</b>" in md_label().text(), "chat: once the mark is closed it turns into bold")
+md_mod = importlib.import_module("wp.ui.widgets.chat_markdown")
+check(not md_mod.has_markup("1.5倍速度没问题") and not md_mod.has_markup("你好，我是总管。")
+      and "<i>" not in md_mod.inline("file_name_here 和 2 * 3 * 4") and "<i>斜体</i>" in md_mod.inline("这是*斜体*"),
+      "markdown: plain sentences, file_names and arithmetic are left alone; *斜体* next to Chinese works")
+
 # 插话：不让它停下
 inp.setPlainText("顺便看看 b.txt")
 pump()
