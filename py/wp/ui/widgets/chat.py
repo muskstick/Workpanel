@@ -3,8 +3,9 @@ AI 聊天方框（和 C# 版 ChatWidget 一样）：选哪个主体，就显示�
 会话属于主体本身，所以在别的栏目里再放一个聊天方框、选同一个主体，看到的是同一份记录。
 
 - 上面：AgentBox 选主体；Info 说明由哪个 AI 驱动、上级是谁、是不是正在处理；「显示思考」开关（全局的，
-  每个聊天方框上都有，一处改了别处跟着变）；「会话查看权限 ▾」；「清空会话」。
-- 中间：消息列表（chat_messages.MessageList）。
+  每个聊天方框上都有，一处改了别处跟着变）；「📚 知识点」开关（右边那一栏，开没开记在方框的 ShowKnowledge 里）；
+  「会话查看权限 ▾」；「清空会话」。
+- 中间：消息列表（chat_messages.MessageList）；右边可以拉开它自己总结、整理的知识点框架（chat_knowledge.KnowledgePanel）。
 - 下面：AttachBtn（📎）+ Input + SendBtn。Enter 发送，Shift + Enter 换行。它在干活时：输入框空着 SendBtn 是“停止”，
   写了字就是“打断并发送”；旁边多一个 SteerBtn“插话”（不让它停下，做完手头这一步就把话交给它）。
 - 附件：点 📎、把文件拖到会话框里、或者 Ctrl+V 粘贴截图 / 复制的文件，都附在下一句话上（输入框上面一排小牌子 AttachChip，
@@ -28,7 +29,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from wp.agents import projects
 from wp.core import model, store
 from wp.ui import dialogs, theme
-from wp.ui.widgets import chat_messages, pickers
+from wp.ui.widgets import chat_knowledge, chat_messages, pickers
 
 STEER_TIP = "不让它停下：等它做完手头这一步（比如正在跑的命令），就把这句话交给它，它会按你说的调整接下来要做的事。直接按 Enter 也是插话。"
 EXTERNAL_STEER_TIP = "外部智能体没法边做边听：会先请它停下手头这一步，再把这句话交给它，之前做过的它都记得。直接按 Enter 也是插话。"
@@ -40,6 +41,8 @@ NO_ENGINE = "AI 引擎还没搬过来，暂时发不出去"
 ATTACH_TIP = ("附上文件或图片，和下一句话一起发给 AI。也可以把文件拖到会话框里，或者按 Ctrl+V 粘贴截图。\n"
               "图片直接交给 AI 看（它用的模型要能看图）；代码、文本这类文字文件把内容附上；别的文件（PDF、Word 等）只告诉它文件在哪里。")
 MAX_ATTACH = 10
+KNOWLEDGE_TIP = ("看它自己总结、整理的知识点框架：对话里值得记住的东西，它会自己记下、分好类。"
+                 "每一轮它都带着这份框架干活；清空会话也不会丢。")
 
 
 def runner():
@@ -186,6 +189,13 @@ class ChatView(QtWidgets.QWidget):
         self.thinking.setChecked(bool(model.cfg(self.k).get("ShowThinking", True)))
         self.thinking.toggled.connect(self._thinking_toggled)
         top.addWidget(self.thinking)
+        self.know_btn = QtWidgets.QPushButton("📚 知识点")
+        self.know_btn.setObjectName("KnowledgeBtn")
+        self.know_btn.setCheckable(True)
+        self.know_btn.setToolTip(KNOWLEDGE_TIP)
+        self.know_btn.setChecked(bool(self.widget.get("ShowKnowledge")))
+        self.know_btn.toggled.connect(self._knowledge_toggled)
+        top.addWidget(self.know_btn)
         self.grant = QtWidgets.QPushButton("会话查看权限 ▾")
         self.grant.setObjectName("GrantBtn")
         self.grant.setToolTip("决定这个主体可以看哪些其他主体的会话")
@@ -197,12 +207,23 @@ class ChatView(QtWidgets.QWidget):
         theme.flag(clear, "flat")
         clear.clicked.connect(self.clear_session)
         top.addWidget(clear)
-        for w in (self.thinking, self.grant, clear):
+        for w in (self.thinking, self.know_btn, self.grant, clear):
             w.setMinimumWidth(w.sizeHint().width())        # 方框窄的时候挤的是 Info，按钮上的字不被截掉
         lay.addLayout(top)
 
         self.list = chat_messages.MessageList(self.k)
-        lay.addWidget(self.list, 1)
+        self.knowledge = chat_knowledge.KnowledgePanel(self.k)
+        self.knowledge.organize.connect(self._organize)
+        self.knowledge.setVisible(self.know_btn.isChecked())
+        self.split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        self.split.setObjectName("ChatSplit")
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(8)
+        self.split.addWidget(self.list)
+        self.split.addWidget(self.knowledge)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 2)
+        lay.addWidget(self.split, 1)
 
         box = QtWidgets.QFrame()
         box.setObjectName("InputFrame")
@@ -265,6 +286,8 @@ class ChatView(QtWidgets.QWidget):
         on("project-arch-shown", self._project_shown)
         on("ais-changed", lambda *_: self.refresh())
         on("show-thinking-changed", self._thinking_changed)
+        on("message-withdrawn", self._withdrawn)
+        on("knowledge-changed", self._knowledge_changed)
 
         if self.project_only:
             self.agent_box.setToolTip("只能选这个项目里的 AI 主体（跟着同一个栏目里架构图选的项目走）")
@@ -362,6 +385,9 @@ class ChatView(QtWidgets.QWidget):
         index = self.agent_box.findData(agent.get("Id")) if agent else -1
         self.agent_box.setCurrentIndex(index)
         self.list.set_agent(agent, self._empty_text())
+        self.knowledge.show_agent(agent)
+        self.knowledge.set_busy(agent is not None and model.is_busy(self.k, agent.get("Id")))
+        self._knowledge_count()
         self.refresh()
 
     def _agents_changed(self, *_):
@@ -405,6 +431,7 @@ class ChatView(QtWidgets.QWidget):
         if self._is_current(agent_id):
             self.note = ""
             self.list.refresh_all()         # 思考过程：干完活就收起来
+            self.knowledge.set_busy(model.is_busy(self.k, agent_id))
             self.refresh()
 
     def _thinking_toggled(self, on):
@@ -422,6 +449,42 @@ class ChatView(QtWidgets.QWidget):
             self.thinking.setChecked(on)
             self.thinking.blockSignals(False)
         self.list.refresh_all()
+
+    # ───────────── 知识点框架 ─────────────
+
+    def _knowledge_toggled(self, on):
+        self.knowledge.setVisible(on)
+        if on:
+            self.knowledge.refresh()
+            w = max(1, self.split.width())
+            self.split.setSizes([w - min(320, w * 2 // 5), min(320, w * 2 // 5)])
+        if bool(self.widget.get("ShowKnowledge")) != on:
+            self.widget["ShowKnowledge"] = on
+            self.ctx.save(soon=True)
+
+    def _knowledge_changed(self, agent_id=None):
+        if self._is_current(agent_id):
+            self.knowledge.refresh()
+            self._knowledge_count()
+
+    def _knowledge_count(self):
+        n = chat_knowledge.knowledge.count(chat_knowledge.knowledge.nodes(self.current)) if self.current is not None else 0
+        self.know_btn.setText(f"📚 知识点 {n}" if n else "📚 知识点")
+        self.know_btn.setMinimumWidth(self.know_btn.sizeHint().width())
+
+    def _organize(self):
+        """「让它总结整理」：发一句话给它（和用户自己打字发的一样，会话里看得到）。"""
+        a = self.current
+        if a is None:
+            return
+        if model.is_busy(self.k, a.get("Id")):
+            return self._set_note(" · 它正在忙，等它做完这一轮再让它整理知识点")
+        if model.find_ai(self.k, a.get("AiId")) is None:
+            dialogs.info(self.k, "需要先绑定 AI", "还没有可用的 AI。请点击左下角的「设置」绑定至少一个 AI。")
+            return
+        if runner() is None:
+            return self._set_note(" · " + NO_ENGINE)
+        self._send_text(a, chat_knowledge.ORGANIZE_PROMPT)
 
     # ───────────── 显示 ─────────────
 
@@ -456,6 +519,7 @@ class ChatView(QtWidgets.QWidget):
         text = ("还没有绑定 AI" if ai is None
                 else f"⚠ {name} {problem}，请到「设置」补上" if problem
                 else f"由 Claude Code（{name}）驱动" if model.is_claude_code(ai)
+                else f"由 Codex（{name}）驱动" if model.is_codex(ai)
                 else f"由外部智能体 {name} 驱动" if model.is_external(ai)
                 else f"由 {name} 驱动")
         text += f" · 上级：{boss.get('Name')}" if boss else ""
@@ -675,6 +739,20 @@ class ChatView(QtWidgets.QWidget):
         self.set_attachments(self.attachments + [att])
         self._set_note("")
 
+    def _withdrawn(self, agent_id, text, atts=None):
+        """撤回了一句话：正看着这个主体、输入框又是空的，就把那句话（和它的附件）放回去，改了可以再发。"""
+        a = self.current
+        if a is None or a.get("Id") != agent_id or self.input.toPlainText().strip() or self.attachments:
+            return
+        self.input.setPlainText(text or "")
+        if atts:
+            self.set_attachments(atts)
+        cursor = self.input.textCursor()
+        cursor.movePosition(QtGui.QTextCursor.MoveOperation.End)
+        self.input.setTextCursor(cursor)
+        self.input.setFocus()
+        self._set_note(" · 撤回了，原话放回输入框了，可以改了再发")
+
     def set_attachments(self, atts):
         """换掉附件，重画输入框上面那排小牌子。"""
         self.attachments = list(atts)
@@ -740,7 +818,8 @@ class ChatView(QtWidgets.QWidget):
         a = self.current
         if a is None or model.is_busy(self.k, a.get("Id")) or not a.get("Messages"):
             return
-        if not dialogs.confirm(self.k, "清空会话", f"确定清空「{a.get('Name')}」的全部会话吗？清空后它会忘记之前聊过的内容，无法恢复。"):
+        if not dialogs.confirm(self.k, "清空会话", f"确定清空「{a.get('Name')}」的全部会话吗？清空后它会忘记之前聊过的内容，无法恢复。"
+                               + ("\n\n它的知识点框架会留着，不受影响。" if chat_knowledge.knowledge.nodes(a) else "")):
             return
         a["Messages"].clear()
         a["AcpSessionId"] = ""          # 由外部智能体驱动时，让对方那边也从头开始，否则它还记得

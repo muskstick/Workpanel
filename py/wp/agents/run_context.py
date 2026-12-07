@@ -163,7 +163,9 @@ class LiveRun:
     正在进行的一轮。用户在它干活时插的话先放在这里：直接接入的模型在下一步开始前交给它；
     Claude Code 交给它自己；外部智能体没法边做边听，先停下这一步再交。
     每句插话是 dict：{"text", "interrupt", "line"(界面上跟在后面的那行小字), "bubble"(这句话自己的气泡), "settled"}。
+    还在排队、没交给它的插话可以撤回（withdraw）：从队里拿掉，它就永远看不到这句话。
     """
+    WITHDRAW_HINT = "　·　交给它之前，右键这句话可以撤回"
 
     def __init__(self, k, agent, ctx):
         self.k = k
@@ -183,7 +185,7 @@ class LiveRun:
         line = model.new_message("tool", AiName=self.agent.get("Name", ""), Content=(
             "⏹ 打断：正在让它停下手头的事，再把这句话交给它" if interrupt
             else "⏳ 插话：外部智能体没法边做边听，正在让它先停下手头这一步，再把这句话交给它" if stops_first
-            else "⏳ 插话：等它做完手头这一步，就把这句话交给它"))
+            else "⏳ 插话：等它做完手头这一步，就把这句话交给它") + self.WITHDRAW_HINT)
         msgs = self.agent.setdefault("Messages", [])
         msgs.append(bubble)
         msgs.append(line)
@@ -208,6 +210,31 @@ class LiveRun:
             notes, self.inbox = self.inbox, []
             self.arrived.clear()
         return notes
+
+    def find(self, bubble):
+        """这句话（用户的气泡）对应的插话；不是这一轮的插话就是 None。"""
+        with self.lock:
+            return next((n for n in self.all if n["bubble"] is bubble), None)
+
+    def queued(self, note):
+        with self.lock:
+            return note in self.inbox
+
+    def withdraw(self, note):
+        """撤回一句还在排队的插话：从队里拿掉，它不会再看到。已经被取走（交出去了）返回 False。"""
+        with self.lock:
+            if note not in self.inbox:
+                return False
+            self.inbox.remove(note)
+            if not self.inbox:
+                self.arrived.clear()
+            note["settled"] = True
+        note["line"]["Content"] = "已撤回：这句插话没有交给它"
+        note["bubble"]["NotSent"] = True
+        note["bubble"]["Withdrawn"] = True
+        self._changed(note["line"])
+        self._changed(note["bubble"])
+        return True
 
     def back(self, notes):
         """没交出去的放回来，排在后来的前面。"""

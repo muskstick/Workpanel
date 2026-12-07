@@ -309,6 +309,14 @@ class ArchCanvas(QtWidgets.QGraphicsView):
         self.panning = False
         self.pan_from = QtCore.QPointF()
         self.pan_h = self.pan_v = 0
+        # 拖框多选：按下的地方、框（QGraphicsRectItem）、是不是加选（按着 Ctrl）、加选前已经选中的
+        self.band = None
+        self.band_item = None
+        self.band_add = False
+        self.band_base = []
+        # 一起拖动好几个方框：{编号: 拖之前的 (X, Y)}，拖之前整张图的样子（撤销用）
+        self.group = None
+        self.group_snap = None
         self.horizontalScrollBar().valueChanged.connect(self._scrolled)
         self.verticalScrollBar().valueChanged.connect(self._scrolled)
 
@@ -317,8 +325,10 @@ class ArchCanvas(QtWidgets.QGraphicsView):
     def rebuild(self):
         """按数据整个重画（结构变了：加、删方框或连线，撤销，AI 改了图……）。"""
         self.end_drag()
+        self.band = None
         self.scene_.clear()
         self.temp = None
+        self.band_item = None
         self.node_items, self.link_items, self.links_by_node = {}, {}, {}
         self.missing = set(self.view.st.get("Missing") or [])
         a = self.view.arch
@@ -438,6 +448,7 @@ class ArchCanvas(QtWidgets.QGraphicsView):
         n = item.n
         self.down_at = QtCore.QPointF(scene_pt)
         self.drag_started = False
+        self.group = None
         if link:
             self.linking = node_id
             self._temp_line(item.handle_pos(), scene_pt)
@@ -445,6 +456,11 @@ class ArchCanvas(QtWidgets.QGraphicsView):
             self.moving = node_id
             self.start_pos = (n["X"], n["Y"])
             self.grab = QtCore.QPointF(scene_pt.x() - n["X"], scene_pt.y() - n["Y"])
+            many = self.view.multi()
+            if node_id in many:         # 按住的是多选里的一个：一起拖
+                self.group = {x: (self.view.node(x)["X"], self.view.node(x)["Y"]) for x in many}
+                self.group_snap = self.view.snapshot()
+                return
         self.view.select("node", node_id)
 
     def drag_to(self, scene_pt):
@@ -462,7 +478,9 @@ class ArchCanvas(QtWidgets.QGraphicsView):
             n = item.n
             x = max(0, arch_scan.snap(scene_pt.x() - self.grab.x()))
             y = max(0, arch_scan.snap(scene_pt.y() - self.grab.y()))
-            if (x, y) != (n["X"], n["Y"]):
+            if self.group:
+                self._drag_group(x, y)
+            elif (x, y) != (n["X"], n["Y"]):
                 n["X"], n["Y"] = x, y
                 self.update_node(self.moving)
                 self._grow_scene(item.rect())
@@ -472,14 +490,35 @@ class ArchCanvas(QtWidgets.QGraphicsView):
                 self._temp_line(item.handle_pos(), scene_pt)
         self.ensureVisible(QtCore.QRectF(scene_pt, QtCore.QSizeF(1, 1)), 20, 20)
 
+    def _drag_group(self, x, y):
+        """多选的方框跟着按住的那个一起挪（整组不会挪出左边、上边）。"""
+        x0, y0 = self.group[self.moving]
+        dx = max(x - x0, -min(p[0] for p in self.group.values()))
+        dy = max(y - y0, -min(p[1] for p in self.group.values()))
+        for nid, (gx, gy) in self.group.items():
+            node = self.view.node(nid)
+            item = self.node_items.get(nid)
+            if node is None or item is None:
+                continue
+            if (gx + dx, gy + dy) != (node["X"], node["Y"]):
+                node["X"], node["Y"] = gx + dx, gy + dy
+                self.update_node(nid)
+                self._grow_scene(item.rect())
+
     def release(self, scene_pt=None):
         """松开鼠标。scene_pt 为 None：拖动被打断了（松开时鼠标不在这里、按了 Esc）。"""
-        moved, linked, started = self.moving, self.linking, self.drag_started
+        moved, linked, started, group = self.moving, self.linking, self.drag_started, self.group
         self.moving = self.linking = None
+        self.group = None
         self.drag_started = False
         if self.temp is not None:
             self.temp.hide()
-        if moved is not None and started:
+        if moved is not None and started and group:
+            self.fit_scene_rect()
+            self.view.nodes_moved(list(group), self.group_snap)
+        elif moved is not None and group and scene_pt is not None:
+            self.view.select("node", moved)         # 多选里点了一下（没拖）：只选它
+        elif moved is not None and started:
             self.fit_scene_rect()
             self.view.node_moved(moved)
         if linked is not None and scene_pt is not None:
@@ -493,6 +532,7 @@ class ArchCanvas(QtWidgets.QGraphicsView):
 
     def end_drag(self):
         self.moving = self.linking = None
+        self.group = None
         self.drag_started = False
         if self.temp is not None:
             self.temp.hide()
@@ -507,6 +547,63 @@ class ArchCanvas(QtWidgets.QGraphicsView):
             self.scene_.addItem(self.temp)
         self.temp.setLine(QtCore.QLineF(p1, p2))
         self.temp.show()
+
+    # ───────────── 拖框多选（测试也直接调用这几个） ─────────────
+
+    def nodes_in(self, rect):
+        return [nid for nid, item in self.node_items.items() if rect.intersects(item.rect())]
+
+    def band_start(self, scene_pt, add=False):
+        """在空白处按下：开始拖一个框。add（按着 Ctrl）：框到的加进已经选中的里面。"""
+        self.end_drag()
+        sel = self.view.selection()
+        self.band = QtCore.QPointF(scene_pt)
+        self.band_add = add
+        self.band_base = (self.view.multi() or ([sel[1]] if sel and sel[0] == "node" else [])) if add else []
+        if not add:
+            self.view.select(None)
+
+    def band_to(self, scene_pt):
+        if self.band is None:
+            return
+        rect = QtCore.QRectF(self.band, scene_pt).normalized()
+        if self.band_item is None:
+            self.band_item = QtWidgets.QGraphicsRectItem()
+            pen = QtGui.QPen(QtGui.QColor(theme.ACCENT), 1.2)
+            pen.setDashPattern([4, 3])
+            pen.setCosmetic(True)
+            self.band_item.setPen(pen)
+            fill = QtGui.QColor(theme.ACCENT)
+            fill.setAlpha(26)
+            self.band_item.setBrush(fill)
+            self.band_item.setZValue(10)
+            self.scene_.addItem(self.band_item)
+        self.band_item.setRect(rect)
+        self.band_item.show()
+        hits = self.nodes_in(rect)
+        self.view.set_multi(self.band_base + [x for x in hits if x not in self.band_base], live=True)
+        self.ensureVisible(QtCore.QRectF(scene_pt, QtCore.QSizeF(1, 1)), 20, 20)
+
+    def band_end(self, scene_pt=None):
+        """松开：框到的方框都选中。scene_pt 为 None：取消了（Esc），回到拖之前选中的样子。"""
+        if self.band is None:
+            return
+        start, base, self.band = self.band, self.band_base, None
+        if self.band_item is not None:
+            self.band_item.hide()
+        rect = QtCore.QRectF(start, scene_pt).normalized() if scene_pt is not None else None
+        dist = QtWidgets.QApplication.startDragDistance() / max(0.2, self.zoom())
+        if rect is None or (rect.width() < dist and rect.height() < dist):
+            self.view.set_multi(base)           # 只是点了一下空白处（不按 Ctrl 时 base 是空的：都不选）
+            return
+        self.view.set_multi(base + [x for x in self.nodes_in(rect) if x not in base])
+
+    def toggle_node(self, node_id):
+        """Ctrl+点方框：加选 / 减选。"""
+        sel = self.view.selection()
+        ids = self.view.multi() or ([sel[1]] if sel and sel[0] == "node" else [])
+        ids = [x for x in ids if x != node_id] if node_id in ids else ids + [node_id]
+        self.view.set_multi(ids)
 
     def click_node(self, node_id):
         """点一下方框（读屏软件、测试）：在“连线到…”的状态下就是选另一头，平时是选中它。"""
@@ -568,8 +665,11 @@ class ArchCanvas(QtWidgets.QGraphicsView):
                 self.view.set_tip("没有点到别的方框，连线取消了。")
             e.accept()
             return
+        ctrl = bool(e.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier)
         if hit is None:
-            self.view.select(None)
+            self.band_start(sp, add=ctrl)       # 空白处按住拖：拖出一个框，框到的方框都选中
+        elif hit[0] == "node" and ctrl:
+            self.toggle_node(hit[1])
         elif hit[0] == "node":
             item = self.node_items[hit[1]]
             shift = bool(e.modifiers() & QtCore.Qt.KeyboardModifier.ShiftModifier)
@@ -587,6 +687,12 @@ class ArchCanvas(QtWidgets.QGraphicsView):
             d = QtCore.QPointF(e.globalPosition()) - self.pan_from
             self.horizontalScrollBar().setValue(int(self.pan_h - d.x()))
             self.verticalScrollBar().setValue(int(self.pan_v - d.y()))
+            return
+        if self.band is not None:
+            if e.buttons() & QtCore.Qt.MouseButton.LeftButton:
+                self.band_to(self.mapToScene(pos))
+            else:
+                self.band_end(self.mapToScene(pos))
             return
         if self.moving is not None or self.linking is not None:
             if e.buttons() & QtCore.Qt.MouseButton.LeftButton:
@@ -610,6 +716,9 @@ class ArchCanvas(QtWidgets.QGraphicsView):
         if e.button() == QtCore.Qt.MouseButton.MiddleButton:
             self._end_pan()
             return
+        if e.button() == QtCore.Qt.MouseButton.LeftButton and self.band is not None:
+            self.band_end(self.mapToScene(e.position().toPoint()))
+            return
         if e.button() == QtCore.Qt.MouseButton.LeftButton and (self.moving is not None or self.linking is not None):
             self.release(self.mapToScene(e.position().toPoint()))
             return
@@ -632,11 +741,24 @@ class ArchCanvas(QtWidgets.QGraphicsView):
             self.view.delete_selection()
             e.accept()
             return
+        if key == QtCore.Qt.Key.Key_A and e.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
+            self.view.select_all()
+            e.accept()
+            return
         if key == QtCore.Qt.Key.Key_Escape:
-            if self.link_mode is not None:
+            if self.band is not None:
+                self.band_end(None)
+            elif self.link_mode is not None:
                 self.link_mode = None
                 self.viewport().unsetCursor()
                 self.view.set_tip("连线取消了。")
+            elif self.moving is not None and self.group:
+                for nid, (gx, gy) in self.group.items():
+                    node = self.view.node(nid)
+                    if node is not None:
+                        node["X"], node["Y"] = gx, gy
+                        self.update_node(nid)
+                self.end_drag()
             elif self.moving is not None and self.start_pos is not None:
                 item = self.node_items.get(self.moving)
                 if item is not None:
@@ -645,8 +767,11 @@ class ArchCanvas(QtWidgets.QGraphicsView):
                 self.end_drag()
             elif self.linking is not None:
                 self.end_drag()
-            else:
+            elif self.view.multi() or self.view.selection() is not None:
                 self.view.select(None)
+            else:
+                e.ignore()              # 没什么可取消的：交给外面（全屏窗口里就是退出全屏）
+                return
             e.accept()
             return
         super().keyPressEvent(e)
@@ -702,6 +827,13 @@ class ArchCanvas(QtWidgets.QGraphicsView):
         n = view.node(node_id)
         if n is None:
             return None
+        many = view.multi()
+        if node_id in many:             # 右键多选里的一个：先给“对这几个一起”的操作
+            m = self._new_menu("ArchNodeMenu")
+            _act(m, f"选中了 {len(many)} 个方框", None, "ArchMenuTitle", enabled=False)
+            _act(m, f"删除选中的 {len(many)} 个方框…", lambda: self._later(lambda: view.delete_nodes(many)), "ArchMenuDeleteMany")
+            _act(m, "取消多选", lambda: view.select("node", node_id), "ArchMenuSelectOne")
+            return self._popup(m, global_pos)
         view.select("node", node_id)
         m = self._new_menu("ArchNodeMenu")
         _act(m, f"「{n.get('Title') or '（没有名称）'}」", None, "ArchMenuTitle", enabled=False)
@@ -746,4 +878,5 @@ class ArchCanvas(QtWidgets.QGraphicsView):
         _act(m, "在这里加方框", lambda: view.add_node_at(x, y, rename=True), "ArchMenuNewNode")
         _act(m, "自动排列", view.arrange, "ArchMenuArrange", enabled=bool(view.arch["Nodes"]))
         _act(m, "整张图放进窗口", self.fit_all, "ArchMenuFit", enabled=bool(view.arch["Nodes"]))
+        _act(m, "全选（Ctrl+A）", view.select_all, "ArchMenuSelectAll", enabled=len(view.arch["Nodes"]) > 1)
         return self._popup(m, global_pos)

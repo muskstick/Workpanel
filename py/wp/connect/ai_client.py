@@ -90,6 +90,11 @@ def problem(k, ai):
         return ""
     if protocol == "acp":
         return "" if (ai.get("Command") or "").strip() else "还没填启动命令"
+    if protocol == "codex":
+        from wp.connect import codex
+        if codex.locate(k, ai) is None:
+            return "在这台电脑上没有找到 Codex 程序" if not (ai.get("Command") or "").strip() else "填的 Codex 位置找不到程序"
+        return ""
     if not (ai.get("BaseUrl") or "").strip():
         return "还没填接口地址"
     if not (ai.get("Model") or "").strip():
@@ -153,10 +158,40 @@ def append_user_text(messages, text):
     messages.append({"role": "user", "content": text})
 
 
+PICTURES_NOTE = "【上面的工具结果里附的图片】"
+
+
 def append_tool_results(ai, messages, results):
-    """把工具的执行结果追加到历史里。一轮里的所有结果必须一起交回。results：[(call, 结果文字, 是否出错)]。"""
-    for call, text, is_error in results:
+    """
+    把工具的执行结果追加到历史里。一轮里的所有结果必须一起交回。results：[(call, 结果文字, 是否出错[, 图片片段])]。
+    有的结果带图片（下级汇报里附的图、读到的图片文件）：图片片段是“中性”的 {"type": "image", ...}（见 as_parts），
+    工具结果里放不了图片（OpenAI 的工具消息只收文字），所以紧跟在这些结果后面再加一条带图的用户消息；
+    Claude 的写法里它会和工具结果并进同一条用户消息（工具结果在前、图片在后）。
+    """
+    pictures = []
+    for r in results:
+        call, text, is_error = r[0], r[1], r[2]
         messages.append({"role": "tool", "tool_call_id": call["id"], "content": text or "（无输出）", "is_error": bool(is_error)})
+        if len(r) > 3 and r[3]:
+            pictures += list(r[3])
+    if pictures:
+        messages.append({"role": "user", "content": [{"type": "text", "text": PICTURES_NOTE}] + pictures})
+
+
+def drop_tool_pictures(messages) -> int:
+    """
+    模型不收图片（发过去就报 HTTP 4xx）时用：把工具结果后面附的图片换成一句说明，图片本身不再发。返回去掉了几张。
+    这样一个看不了图的模型读到图片文件、收到带图的汇报，也只是看不到图，不会整件事出错。
+    """
+    dropped = 0
+    for m in messages:
+        c = m.get("content")
+        if m.get("role") == "user" and isinstance(c, list) and c and isinstance(c[0], dict) and c[0].get("text") == PICTURES_NOTE:
+            n = sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image")
+            if n:
+                dropped += n
+                m["content"] = [{"type": "text", "text": f"【上面的工具结果里本来附了 {n} 张图片，但这个模型看不了图片，没有附上】"}]
+    return dropped
 
 
 def _call_parts(tc):
@@ -274,8 +309,8 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
     """
     if ai is None:
         raise AiError("还没有可用的 AI，请先到「设置」中绑定。")
-    if model.is_external(ai):
-        raise AiError(f"「{ai.get('Name', '')}」是外部智能体，只能通过「AI 聊天」里的 AI 主体来使用，这里请换一个普通的 AI。")
+    if model.is_external(ai) or model.is_codex(ai):
+        raise AiError(f"「{ai.get('Name', '')}」是{'Codex' if model.is_codex(ai) else '外部智能体'}，只能通过「AI 聊天」里的 AI 主体来使用，这里请换一个普通的 AI。")
     # 缺地址、缺模型或缺密钥时不发请求，直接告诉用户去哪里补，比服务器返回的英文/代码报错好懂。
     p = problem(k, ai)
     if p:
@@ -698,8 +733,8 @@ def simple(k, ai, prompt, system="", cancel=None, on_text=None):
 def test(k, ai, timeout=45):
     """设置页「测试连接」：返回 (成功没有, 给人看的一段话)。"""
     protocol = (ai or {}).get("Protocol")
-    if protocol in ("claude-code", "acp"):
-        name = "wp.connect.claude_code" if protocol == "claude-code" else "wp.connect.acp"
+    if protocol in ("claude-code", "acp", "codex"):
+        name = {"claude-code": "wp.connect.claude_code", "codex": "wp.connect.codex"}.get(protocol, "wp.connect.acp")
         try:
             import importlib
             module = importlib.import_module(name)

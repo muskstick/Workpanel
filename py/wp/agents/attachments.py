@@ -12,6 +12,8 @@
 parts(atts, images=True) 返回一串“中性”的片段：{"type": "text", "text"} 和 {"type": "image", "media_type", "data"(base64)}，
 由 wp.connect.ai_client 换成 OpenAI / Claude 接口各自的写法，由 claude_code / acp 换成它们的写法。
 from_file / from_image 要在界面线程里调用（用 Qt 读写图片）；parts 在哪个线程都行。
+from_file(k, path, keep=False)：只是临时给 AI 看一眼的图片（读文件看图、汇报里带的图）不另存，缩好的图片放在 "Data"（base64）里，
+"Path" 是空的——不会每看一次就在数据文件夹里多一份。
 """
 import base64
 import datetime
@@ -90,8 +92,8 @@ def read_text(path) -> str:
 
 # ───────────────────────── 做成附件（界面线程） ─────────────────────────
 
-def from_file(k, path):
-    """把一个本机文件做成附件。不行的时候抛出 ValueError，消息就是给用户看的原因。"""
+def from_file(k, path, keep=True):
+    """把一个本机文件做成附件。不行的时候抛出 ValueError，消息就是给用户看的原因。keep=False：图片不另存（见文件开头）。"""
     path = os.path.abspath(os.path.expandvars(os.path.expanduser(str(path).strip().strip('"'))))
     name = os.path.basename(path)
     if os.path.isdir(path):
@@ -103,7 +105,7 @@ def from_file(k, path):
         from PySide6 import QtGui
         img = QtGui.QImage(path)
         if not img.isNull():
-            return _save_image(img, name, path, ext)
+            return _save_image(img, name, path, ext) if keep else _image_in_memory(img, name, path, ext)
     size = os.path.getsize(path)
     if size <= TEXT_BYTES and _looks_text(path):
         target = _target(name)
@@ -153,6 +155,44 @@ def _save_image(img, name, source, ext):
         target.unlink()
 
 
+def _image_in_memory(img, name, source, ext):
+    """和 _save_image 一样缩小、挑格式，只是不存文件：图片放在 "Data"（base64）里。"""
+    from PySide6 import QtCore, QtGui
+
+    def encode(image, fmt, quality=-1):
+        data = QtCore.QByteArray()
+        buf = QtCore.QBuffer(data)
+        buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+        image.save(buf, fmt, quality)
+        buf.close()
+        return bytes(data)
+
+    def made(shown, mime, data):
+        return {"Name": shown, "Kind": "image", "Path": "", "Mime": mime, "Size": len(data), "Source": str(source or ""),
+                "Data": base64.b64encode(data).decode("ascii")}
+    w, h = img.width(), img.height()
+    small_enough = max(w, h) <= IMAGE_SIDE
+    if source and ext in SENDABLE and small_enough and os.path.getsize(source) <= IMAGE_BYTES:
+        return made(name, SENDABLE[ext], Path(source).read_bytes())
+    if not small_enough:
+        img = img.scaled(IMAGE_SIDE, IMAGE_SIDE, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                         QtCore.Qt.TransformationMode.SmoothTransformation)
+    if img.hasAlphaChannel():
+        data = encode(img, "PNG")
+        if len(data) <= IMAGE_BYTES:
+            return made(_shown_name(name, ".png"), "image/png", data)
+        flat = QtGui.QImage(img.size(), QtGui.QImage.Format.Format_RGB32)
+        flat.fill(QtGui.QColor("white"))
+        p = QtGui.QPainter(flat)
+        p.drawImage(0, 0, img)
+        p.end()
+        img = flat
+    for quality in (90, 80, 65, 50):
+        data = encode(img, "JPEG", quality)
+        if len(data) <= IMAGE_BYTES or quality == 50:
+            return made(_shown_name(name, ".jpg"), "image/jpeg", data)
+
+
 def _shown_name(name, ext):
     stem = Path(name).stem or "图片"
     return name if name.lower().endswith(ext) else stem + ext
@@ -183,7 +223,7 @@ def parts(atts, images=True):
                 out.append({"type": "text", "text": f"[附件：图片「{name}」（之前发过，这里不再附上）]"})
                 continue
             try:
-                data = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                data = a.get("Data") or base64.b64encode(Path(path).read_bytes()).decode("ascii")
             except OSError:
                 out.append({"type": "text", "text": f"[附件：图片「{name}」——这张图片的文件已经找不到了]"})
                 continue
@@ -211,7 +251,7 @@ def as_text(atts) -> str:
     lines = []
     for a in atts or []:
         if isinstance(a, dict) and a.get("Kind") == "image":
-            lines.append(f"[附件：图片「{a.get('Name') or '图片'}」，存在 {a.get('Path')}。这里没法把图片直接交给你看；"
+            lines.append(f"[附件：图片「{a.get('Name') or '图片'}」，存在 {a.get('Path') or a.get('Source')}。这里没法把图片直接交给你看；"
                          "你能读图片文件的话可以自己打开它。]")
         else:
             lines += [p["text"] for p in parts([a]) if p["type"] == "text"]

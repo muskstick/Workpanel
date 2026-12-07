@@ -284,6 +284,32 @@ def full_text(k, a) -> str:
     return "" if not places else f"对{'、'.join(places)}完全放开：改文件、运行命令都不会再问你。"
 
 
+def setup_warning(k, a):
+    """
+    本机权限配得不对的地方：返回 (方框上的短字, 详细说明)，没有就是 ("", "")。
+    - 开了改文件 / 运行命令（或完全放开）却没选工作目录，或者选的文件夹不在了：这些工具一样都不会给它，它只能聊天；
+    - 工作目录是整个盘：它能碰这个盘上所有的文件。
+    由外部智能体（ACP）驱动的不看这一条：它们用自己的工具，不靠工作目录。
+    """
+    if a is None or is_external(k, a) or not (files(a) >= 1 or commands(a)):
+        return "", ""
+    raw = (a.get("WorkDir") or "").strip()
+    d = work_dir_of(k, a)
+    if d is None:
+        if raw:
+            return "⚠ 目录不在了", (f"工作目录 {raw} 找不到了（被删了、改了名，或者那个盘没接上）：改文件、运行命令的工具一样都不会给它，"
+                                  "它只能聊天。到「AI 明细」→「本机」里重新选一个文件夹。")
+        return "⚠ 没选工作目录", ("开了改文件 / 运行命令的权限，但没选工作目录：这些工具一样都不会给它，它只能聊天。"
+                                "到「AI 明细」→「本机」里选一个文件夹。")
+    drive, rest = os.path.splitdrive(os.path.normpath(d))
+    if drive and rest in ("\\", "/", ""):
+        letter = drive.rstrip(":").upper()
+        return f"⚠ 整个{letter}盘", (f"工作目录是整个 {letter} 盘：它能碰这个盘上所有的文件（工作台自己的文件夹除外）"
+                                    + ("，而且已经完全放开，改动都不会先问你" if a.get("FullLocal") else "") +
+                                    "。只给它项目所在的那个文件夹更稳妥。")
+    return "", ""
+
+
 def claude_tools_for(k, a):
     """Claude Code 驱动时交给它的内置工具（和 C# ClaudeCode.ToolsFor 一样）。"""
     got = _delegate("wp.connect.claude_code", "tools_for", a)

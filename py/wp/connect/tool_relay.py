@@ -31,7 +31,39 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAIN_PY = Path(__file__).resolve().parents[2] / "main.py"
 # 碰用户文件的工具不走这里——那些由 Claude Code 自己的工具在工作目录里做
 FILE_TOOLS = {"list_files", "read_file", "search_text", "write_file", "edit_file", "run_command"}
-PARALLEL = {"delegate_task", "send_back"}          # 几件互不相干的事交给几位下级，可以同时进行
+PARALLEL = {"delegate_task", "send_back", "ask_peer"}      # 几件互不相干的事交给几位下级、同时找几个人商量，可以同时进行
+
+
+def content_of(outcome):
+    """
+    一次调用的结果 → MCP 的 content：文字一块；结果带图片（下级汇报里附的图）时，每张图一块
+    {"type": "image", "data": base64, "mimeType"}——Claude Code 会把它们交给模型看。
+    """
+    blocks = [{"type": "text", "text": outcome.get("text") or ""}]
+    if outcome.get("images"):
+        from wp.agents import attachments as attaching
+        for p in attaching.parts(outcome["images"]):
+            if p.get("type") == "image":
+                blocks.append({"type": "image", "data": p["data"], "mimeType": p.get("media_type") or "image/png"})
+    return blocks
+
+
+def listing(defs):
+    """
+    tools/list 的回答。能同时进行的几个（PARALLEL：派活、打回、找人商量）标上 readOnlyHint——
+    Claude Code 只会同时执行标了它的外接工具（它的规矩：isConcurrencySafe = annotations.readOnlyHint），
+    不标的话，模型在一条消息里交出的几件事也会一件做完才开始下一件。
+    这几个工具真正的把关都在工作台里（只能派给直接下级、对方正忙就不派、该问用户的照样问，见 tools.execute），
+    这个标记只影响 Claude Code 排不排队。
+    """
+    out = []
+    for d in defs:
+        t = {"name": d["name"], "description": d.get("description") or "",
+             "inputSchema": d.get("parameters") or {"type": "object", "properties": {}}}
+        if d["name"] in PARALLEL:
+            t["annotations"] = {"readOnlyHint": True}
+        out.append(t)
+    return out
 
 
 def _rt(k):
@@ -312,7 +344,10 @@ def _outcome(result):
         text = str(result.get("text") or result.get("Text") or "")
         is_error = bool(result.get("is_error") or result.get("IsError"))
         brief = str(result.get("brief") or result.get("Brief") or ("没有成功" if is_error else "完成"))
-        return {"text": text, "is_error": is_error, "brief": brief}
+        out = {"text": text, "is_error": is_error, "brief": brief}
+        if isinstance(result.get("images"), list) and result["images"]:
+            out["images"] = result["images"]          # 下级汇报里附的图片：见 content_of
+        return out
     if result is not None and not isinstance(result, str) and hasattr(result, "text"):
         is_error = bool(getattr(result, "is_error", False))
         return {"text": str(result.text), "is_error": is_error,
@@ -353,9 +388,7 @@ def _handle(session, message, conn_gone, calls):
             return result({})
         if method == "tools/list":
             defs = tools_for(session.k, session.agent, session.ctx) if session.alive() else []
-            return result({"tools": [{"name": d["name"], "description": d.get("description") or "",
-                                      "inputSchema": d.get("parameters") or {"type": "object", "properties": {}}}
-                                     for d in defs]})
+            return result({"tools": listing(defs)})
         if method == "tools/call":
             name = params.get("name") if isinstance(params.get("name"), str) else ""
             args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
@@ -384,7 +417,7 @@ def _handle(session, message, conn_gone, calls):
                     session.one_at_a_time.release()
                 calls.pop(key, None)
             session.remember(ticket, name, args, outcome)
-            return result({"content": [{"type": "text", "text": outcome["text"]}], "isError": outcome["is_error"]})
+            return result({"content": content_of(outcome), "isError": outcome["is_error"]})
         return error(-32601, "Method not found")
     except Exception as ex:
         return error(-32603, str(ex))

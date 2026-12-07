@@ -611,7 +611,9 @@ flb.click()
 pump(0.2)
 w1 = model.find_agent(k, "w1")
 check(w1.get("FullLocal") is True and agent_by_id(saved(), "w1")["FullLocal"] is True, "full access: OK turns it on and saves it")
-check(node("w1").full.isVisible() and "本机" in node("w1").full.toolTip(), "full access: the box on the chart is marked")
+check((node("w1").full.isVisible() and "本机" in node("w1").full.toolTip()) or
+      (node("w1").warn.isVisible() and "没选工作目录" in node("w1").warn.text() and "本机" in node("w1").warn.toolTip()),
+      "full access: the box on the chart is marked (with no work folder it says that, and the tooltip still says 完全放开)")
 check(not find("CodeBox").isEnabled() and find("CodeBox", QtWidgets.QComboBox).currentIndex() == 3 and find("CmdBox", QtWidgets.QCheckBox).isChecked(),
       "full access: files and commands show the top level and are locked")
 check("已完全放开本机权限" in find("CodeSummary", QtWidgets.QLabel).text(), "full access: the summary says so first")
@@ -968,7 +970,9 @@ show_row(beta2["Id"])
 pick(beta2_lead_id)
 pal = newbie["Id"]          # Gamma 里的成员：同一个大项目，又不是它的直接下级
 check(model.find_agent(k, gl)["ParentId"] == beta2_lead_id and find("Talk_" + gl) is None,
-      "talk: its own direct subordinates are not listed (they get work through delegate_task)")
+      "talk: its own direct subordinates are not in the tick list")
+check("默认可以直接沟通" in find("TalkDefault", QtWidgets.QLabel).text() and "GammaLead" in find("TalkDefault", QtWidgets.QLabel).text(),
+      "talk: the panel says boss and direct subordinates can talk by default, and names them")
 talk = find("Talk_" + pal, QtWidgets.QCheckBox)
 check(talk is not None and not talk.isChecked(), "talk: other agents in the big project are listed, none allowed by default")
 talk.click()
@@ -981,8 +985,8 @@ check(any(t["name"] == "ask_peer" for t in tools_team.team_tools(k, model.find_a
 find("Talk_" + pal, QtWidgets.QCheckBox).click()
 pump(0.2)
 check(not (agent_by_id(saved(), beta2_lead_id).get("TalkIds") or []) and
-      not any(t["name"] == "ask_peer" for t in tools_team.team_tools(k, model.find_agent(k, beta2_lead_id))),
-      "talk: unticking takes the permission and the tool away")
+      not org.contains(tools_team.peers(k, model.find_agent(k, beta2_lead_id)), model.find_agent(k, pal)),
+      "talk: unticking takes the permission away (it can still talk to its own boss / subordinates)")
 
 # ───────────────────────── 大项目之间互相隔离：查看会话、找同事商量都只在同一个大项目里 ─────────────────────────
 
@@ -993,7 +997,7 @@ check(find("Grant_" + outsider["Id"]) is None and find("Talk_" + outsider["Id"])
 check(find("Talk_" + pal, QtWidgets.QCheckBox) is not None and projects.same_team(k, lead_a, model.find_agent(k, pal)),
       "isolation: people in its sub-projects still count as the same big project")
 lead_a["ExtraViewIds"], lead_a["TalkIds"] = [outsider["Id"]], [outsider["Id"]]
-check(not org.can_view(k, lead_a, outsider) and not tools_team.peers(k, lead_a),
+check(not org.can_view(k, lead_a, outsider) and not org.contains(tools_team.peers(k, lead_a), outsider),
       "isolation: a leftover cross-project grant does not work (no session view, no ask_peer)")
 check(projects.prune_grants(k) == 2 and not lead_a["ExtraViewIds"] and not lead_a["TalkIds"],
       "isolation: leftover cross-project grants are cleaned up")
@@ -1002,6 +1006,41 @@ m1_a["ExtraViewIds"] = [gl]
 check(org.can_view(k, m1_a, model.find_agent(k, gl)), "isolation: (setting up) a grant inside the same big project works")
 projects.move_agent(k, m1_a, "", True)
 check(not agent_by_id(saved(), m1["Id"])["ExtraViewIds"], "isolation: moving it out of the big project drops its grants there")
+
+# ───────────────────────── 本机权限没配好：画布的方框上和「AI 明细」里直接标出来 ─────────────────────────
+
+show_row(beta2["Id"])
+wa = model.find_agent(k, beta2_lead_id)
+saved_setup = {key: wa.get(key) for key in ("FullLocal", "WorkDir", "CodeAccess", "AllowCommands")}
+
+
+def setup_mark(**fields):
+    wa.update(fields)
+    k.bus.emit("agents-changed")
+    pump(0.2)
+    pick(beta2_lead_id)
+    n = node(beta2_lead_id)
+    warn = n.warn.text() if n is not None and n.warn.isVisibleTo(n) else ""
+    note = find("DirWarn", QtWidgets.QLabel)
+    return warn, (note.text() if note is not None and note.isVisibleTo(detail()) else "")
+
+
+w_, d_ = setup_mark(FullLocal=True, WorkDir="", CodeAccess="None", AllowCommands=False)
+check("没选工作目录" in w_ and "只能聊天" in d_, f"setup: permissions on but no work folder is marked on the box and in the details ({w_!r})")
+w_, d_ = setup_mark(FullLocal=False, CodeAccess="WriteConfirm", WorkDir=str(work / "不存在的文件夹"))
+check("不在了" in w_ and "找不到了" in d_, f"setup: a work folder that is gone is marked ({w_!r})")
+drive = os.path.splitdrive(str(work))[0] + "\\"
+w_, d_ = setup_mark(FullLocal=True, WorkDir=drive)
+check(w_.startswith("⚠ 整个") and "完全放开" in d_, f"setup: a whole drive as work folder is marked, and says it is fully open ({w_!r})")
+(work / "proj").mkdir(exist_ok=True)
+w_, d_ = setup_mark(FullLocal=True, WorkDir=str(work / "proj"))
+check(w_ == "" and d_ == "" and node(beta2_lead_id).full.isVisibleTo(node(beta2_lead_id)),
+      "setup: a proper folder shows no warning (the 完全放开 mark is back)")
+w_, d_ = setup_mark(FullLocal=False, CodeAccess="None", AllowCommands=False, WorkDir="")
+check(w_ == "" and d_ == "", "setup: no local permissions, no folder needed, no warning")
+wa.update(saved_setup)
+k.bus.emit("agents-changed")
+pump(0.1)
 
 # ───────────────────────── 改了代码重新载入：现在看的团队、选中的主体都还在 ─────────────────────────
 

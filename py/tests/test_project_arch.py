@@ -258,6 +258,36 @@ check(any(n["Title"] == "AI 加的方框" for n in pv.view.arch["Nodes"]) and
 out = tools.execute_full(k, lead, "panel_overview", {}, ctx)
 check("项目架构图" in out["text"] and "project" in out["text"], "ai: panel_overview explains the box and the project parameter")
 
+# 没开面板权限：只有项目架构图的两个工具，只能碰自己大项目里的项目，每次修改照样先问
+from wp.agents import panel_tools  # noqa: E402
+helper = model.find_agent(k, "lead_b")
+helper["PanelAccess"] = False
+own = projects.of(k, helper)
+names = [t["name"] for t in tools.definitions(k, helper)]
+check(own is not None and "arch_read" in names and "arch_change" in names and "panel_overview" not in names and "panel_note" not in names,
+      "no panel access: only the two project-architecture tools")
+check("项目架构图" in panel_tools.brief(k, helper) and own["Name"] in panel_tools.brief(k, helper),
+      "no panel access: its instructions say it may use its own big project's diagrams")
+out = tools.execute_full(k, helper, "arch_read", {}, ctx)
+check(not out["is_error"] and own["Name"] in out["text"], "no panel access: with nothing given it reads its own project's diagram (not the plain one)")
+out = tools.execute_full(k, helper, "arch_read", {"widget": "普通架构图"}, ctx)
+check(out["is_error"] and "修改面板的权限" in out["text"], "no panel access: the plain 架构图 box is refused")
+out = tools.execute_full(k, helper, "arch_change", {"action": "add_node", "title": "没权限也能加"}, ctx)
+pump(0.3)
+check(not out["is_error"] and any(n["Title"] == "没权限也能加" for n in w["ProjectArchs"][own["Id"]]["Arch"]["Nodes"]),
+      "no panel access: arch_change on its own project's diagram works (asked first)")
+out = tools.execute_full(k, helper, "panel_overview", {}, ctx)
+check(out["is_error"] and ("没有授权使用 panel_overview" in out["text"] or "修改面板的权限" in out["text"]),
+      "no panel access: the other panel tools are still refused")
+projects.create(k, projects.new_request("别的大项目", "", "", None, "别的总管"))
+out = tools.execute_full(k, helper, "arch_read", {"project": "别的大项目"}, ctx)
+check(out["is_error"] and "别的大项目" not in out["text"].split("能选的项目")[-1],
+      "no panel access: a project in another big project is refused and not even listed")
+loose = model.new_agent("项目外的")
+c["Agents"].append(loose)
+check(not [t for t in tools.definitions(k, loose) if t["name"].startswith("arch_")],
+      "no panel access and not in any project: no architecture tools")
+
 print("errors:", [(e.get("where"), e.get("head")) for e in k.errors])
 check(not k.errors, "no errors were reported")
 shutil.rmtree(work, ignore_errors=True)

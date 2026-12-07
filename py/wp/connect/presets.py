@@ -73,6 +73,8 @@ def _raw():
 
         _header("OpenAI、DeepSeek"),
         _api("OpenAI", "OpenAI · 按量 API", "OpenAI", "openai", "https://api.openai.com/v1", "gpt-6.2-astra"),
+        # ChatGPT 账号里的 Codex 额度：由官方的 Codex 程序调用，位置留空自动查找，模型留空用它的默认
+        _api("OpenAI", "OpenAI · Codex（用 ChatGPT 账号登录，花 Codex 的额度，不用 API 密钥）", "Codex", "codex", "", ""),
         _api("DeepSeek", "DeepSeek · 按量 API（只有一个版本，国内外通用）", "DeepSeek", "openai", "https://api.deepseek.com", "deepseek-flash"),
 
         _header("智谱 GLM"),
@@ -211,6 +213,8 @@ def detail(p):
         return "不用填地址和密钥，在 Claude Code 里用 Claude 账号登录"
     if p["Protocol"] == "acp":
         return "装在这台电脑上的另一个 AI 程序，由工作台启动"
+    if p["Protocol"] == "codex":
+        return "不用填地址和密钥，由官方的 Codex 程序调用，用 ChatGPT 账号登录"
     if "localhost" in base:
         return f"{base}　·　本机运行，不需要密钥"
     return f"{base}　·　按量付费的 API，工作台直接调用"

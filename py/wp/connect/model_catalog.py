@@ -82,6 +82,16 @@ def fetch(k, ai, cancel=None):
                 "note": "用 Claude 账号登录时，Claude Code 没有“列出模型”的功能。下面是它认识的简称，每个简称总是指向那一档里最新的模型；"
                         "你的订阅能用哪几档，以 Claude 那边为准。",
                 "from_service": False}
+    if ai.get("Protocol") == "codex":
+        from wp.connect import codex
+        try:
+            found = codex.models(k, ai, cancel)
+        except Exception as e:
+            raise CatalogError(str(e) or "Codex 没有给出模型列表。")
+        return {"models": [info(m["id"], None, (m["name"] if m["name"] != m["id"] else "") + ("（默认）" if m["default"] else ""))
+                           for m in found if m["id"]],
+                "note": "这是 Codex 告诉工作台、你的 ChatGPT 账号现在能用的模型（只是查询，不花额度）。模型名称留空就用 Codex 的默认。",
+                "from_service": True}
     if model.is_external(ai) and not _is_plan(ai):
         raise CatalogError("外部智能体用哪个模型由它自己的设置决定，这里取不到列表。")
 

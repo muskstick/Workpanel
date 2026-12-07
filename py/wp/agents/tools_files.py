@@ -553,12 +553,42 @@ def list_files(k, a, args):
     return ok(head + "\n" + "\n".join(entries[:MAX_LIST_ENTRIES]) + "\n", f"{len(entries)} 项")
 
 
+MAX_IMAGE_BYTES = 40 * 1024 * 1024     # 读图片文件：再大的不读
+
+
+def _read_image(k, a, path):
+    """
+    读的是一张图片（png、jpg、gif、webp、bmp……）：不再说“不是文本文件”，而是把图片（缩到合适的大小）附在结果里给模型看
+    （见 wp.agents.runner：工具结果里的图片跟着交给模型；模型看不了图片时会去掉图片再试）。不是图片就返回 None。
+    """
+    attaching = importlib.import_module("wp.agents.attachments")
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in attaching.SENDABLE and ext not in attaching.CONVERTIBLE:
+        return None
+    r = rel(a, path)
+    if os.path.getsize(path) > MAX_IMAGE_BYTES:
+        return fail(f"{r} 是一张图片，但文件超过 {MAX_IMAGE_BYTES // 1024 // 1024} MB，太大了，无法读取。", "图片太大")
+    tools = importlib.import_module("wp.agents.tools")
+    try:
+        att = tools.on_ui(k, lambda: attaching.from_file(k, path, keep=False))     # 读图片要在界面线程（Qt）
+    except (ValueError, OSError) as e:
+        return fail(f"{r} 是一张图片，但打不开：{e}", "图片打不开")
+    if (att or {}).get("Kind") != "image":
+        return fail(f"{r} 是一张图片，但打不开（文件可能坏了）。", "图片打不开")
+    out = ok(f"{r} 是一张图片，已经附在下面给你看。", "看了一张图片")
+    out["images"] = [att]
+    return out
+
+
 def read_file(k, a, args):
     path, error = resolve(k, a, _str(args, "path"))
     if path is None:
         return fail(error, "已拒绝：" + error)
     if not os.path.isfile(path):
         return fail("没有这个文件。", "文件不存在")
+    picture = _read_image(k, a, path)
+    if picture is not None:
+        return picture
     if os.path.getsize(path) > MAX_FILE_BYTES:
         return fail(f"文件超过 {MAX_FILE_BYTES // 1024 // 1024} MB，太大了，无法读取。", "文件太大")
     if looks_binary(path):

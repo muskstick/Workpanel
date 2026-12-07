@@ -1,13 +1,20 @@
 """
 聊天气泡里 AI 回答的排版：把 Markdown 的符号变成对应的样式，不再把符号原样摆出来。
-认的写法：**粗体**、*斜体*、~~删除线~~、`代码`、[文字](https://…) 链接；# 标题；- / * / • 列表、1. / 1、 编号列表、
-- [ ] 待办；| 表格 |；``` 代码块 ```；> 引用；--- 分隔线。认不出的照原样显示。
+认的写法：**粗体**、*斜体*、~~删除线~~、`代码`、[文字](https://…) 链接、![说明](图片路径) 图片；# 标题；
+- / * / • 列表、1. / 1、 编号列表、- [ ] 待办；| 表格 |；``` 代码块 ```；> 引用；--- 分隔线。认不出的照原样显示。
+
+图片：本机上找得到的图片文件显示成一张小图（最大 THUMB_W × THUMB_H），点一下用系统默认的看图程序打开原图；
+相对路径按 base（这位 AI 的工作目录）找。小图做一次就记住（按路径、修改时间、大小），流式输出时不会反复读大图。
 
 输出的是 Qt 富文本（QLabel 能显示的那部分 HTML，样式只用 Qt 支持的写法）。流式输出时每来一段字都会重新排一次：
 没写完的符号（比如只有开头的 **）先照原样显示，写完了自然就变成样式；代码块没写完时，后面的都先当代码显示。
 """
+import base64
 import html
+import os
 import re
+
+from PySide6 import QtCore, QtGui
 
 from wp.ui import theme
 
@@ -16,6 +23,11 @@ CODE_BG = "#F1F3F7"     # 代码块的底色
 INLINE_BG = "#EBEEF4"   # 行内代码的底色
 HEAD_BG = "#F3F5F9"     # 表头的底色
 MONO = "Consolas, 'Cascadia Mono', 'Courier New', monospace"
+THUMB_W, THUMB_H = 220, 160     # 回答里的图片显示成这么大的小图（和用户附上的图片一样）
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+MAX_IMAGE_BYTES = 40 * 1024 * 1024     # 再大的图不读（只显示文字）
+_THUMBS = {}                    # (路径, 修改时间, 大小) → (data: 地址, 宽, 高)
+_ctx = {"base": None}           # 这次排版的相对路径从哪里找
 
 _FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)\s*$")
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -26,7 +38,7 @@ _QUOTE = re.compile(r"^\s{0,3}>\s?(.*)$")
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _TASK = re.compile(r"^\[([ xX])\]\s+(.*)$")
 # 有这些写法才排版；一句普通的话照原样显示（和以前完全一样）
-_MARKUP = re.compile(r"(\*\*|__|~~|`|\[[^\]]+\]\(https?://)"
+_MARKUP = re.compile(r"(\*\*|__|~~|`|\[[^\]]+\]\(https?://|!\[[^\]\n]*\]\([^)\n]+\))"
                      r"|^\s{0,3}(#{1,6}\s|>|[-*+•·]\s|\d{1,3}(?:[.)]\s|、)|\|.*\||:?-{2,}:?\s*\||([-*_])(\s*\3){2,}\s*$)",
                      re.MULTILINE)
 
@@ -43,14 +55,87 @@ def _code_span(code):
             f"&nbsp;{html.escape(code, quote=False)}&nbsp;</span>")
 
 
+# ![说明](路径)：路径可以用 <> 括起来（里面有空格时）
+IMAGE = re.compile(r"!\[([^\]\n]*)\]\(\s*<?([^)<>\n]+?)>?\s*\)")
+
+
+def image_file(path_text, base=None):
+    """![说明](路径) 里的路径 → 本机上真有的图片文件的完整路径；找不到、不是图片就是 None。"""
+    p = (path_text or "").strip().strip('"').strip("'")
+    if p.lower().startswith("file:"):
+        p = QtCore.QUrl(p).toLocalFile() or p[5:].lstrip("/")
+    if not p or re.match(r"^[a-z][a-z0-9+.-]*://", p, re.I):
+        return None
+    p = os.path.expanduser(p)
+    if not os.path.isabs(p):
+        if not base:
+            return None
+        p = os.path.join(base, p)
+    p = os.path.normpath(p)
+    if os.path.splitext(p)[1].lower() not in IMAGE_EXTS or not os.path.isfile(p):
+        return None
+    return p
+
+
+def _thumb(path):
+    """图片 → 缩小的小图（data: 地址, 宽, 高）。读不了就是 None。"""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key in _THUMBS:
+        return _THUMBS[key]
+    out = None
+    if st.st_size <= MAX_IMAGE_BYTES:
+        reader = QtGui.QImageReader(path)
+        reader.setAutoTransform(True)
+        size = reader.size()
+        if size.isValid() and size.width() > 0 and size.height() > 0:
+            scale = min(1.0, THUMB_W / size.width(), THUMB_H / size.height())
+            reader.setScaledSize(QtCore.QSize(max(1, round(size.width() * scale)), max(1, round(size.height() * scale))))
+        img = reader.read()
+        if not img.isNull():
+            if img.width() > THUMB_W or img.height() > THUMB_H:
+                img = img.scaled(THUMB_W, THUMB_H, QtCore.Qt.AspectRatioMode.KeepAspectRatio,
+                                 QtCore.Qt.TransformationMode.SmoothTransformation)
+            data = QtCore.QByteArray()
+            buf = QtCore.QBuffer(data)
+            buf.open(QtCore.QIODevice.OpenModeFlag.WriteOnly)
+            img.save(buf, "PNG")
+            buf.close()
+            out = ("data:image/png;base64," + base64.b64encode(bytes(data)).decode("ascii"), img.width(), img.height())
+    if len(_THUMBS) > 200:
+        _THUMBS.clear()
+    _THUMBS[key] = out
+    return out
+
+
+def _image_html(alt, path_text) -> str:
+    path = image_file(path_text, _ctx["base"])
+    thumb = _thumb(path) if path else None
+    if not thumb:
+        what = html.escape(alt or path_text, quote=False)
+        return f'<span style="color:{theme.SUB};">［图片：{what}（找不到或打不开）］</span>'
+    uri, w, h = thumb
+    url = QtCore.QUrl.fromLocalFile(path).toString(QtCore.QUrl.ComponentFormattingOption.FullyEncoded).replace('"', "%22")
+    cap = f'<br><span style="color:{theme.SUB}; font-size:8pt;">{html.escape(alt, quote=False)}</span>' if alt.strip() else ""
+    return f'<a href="{url}"><img src="{uri}" width="{w}" height="{h}"></a>{cap}'
+
+
 def inline(s) -> str:
-    """一行里的写法变成样式。先把 `代码` 收起来（里面的符号不算），再转义 HTML，最后换上粗体、斜体……"""
+    """一行里的写法变成样式。先把 `代码`、图片收起来（里面的符号不算），再转义 HTML，最后换上粗体、斜体……"""
     codes = []
 
     def keep(m):
-        codes.append(m.group(2))
+        codes.append(_code_span(m.group(2)))
         return f"\x00{len(codes) - 1}\x00"
     s = re.sub(r"(`+)(.+?)\1", keep, s)
+
+    def picture(m):
+        codes.append(_image_html(m.group(1), m.group(2)))
+        return f"\x00{len(codes) - 1}\x00"
+    s = IMAGE.sub(picture, s)
     s = html.escape(s, quote=False)
 
     def link(m):
@@ -62,7 +147,7 @@ def inline(s) -> str:
     s = re.sub(r"(?<!\*)\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?!\*)", r"<i>\1</i>", s)     # 紧挨着汉字也算（和 Markdown 一样）
     s = re.sub(r"(?<!\w)_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?!\w)", r"<i>\1</i>", s)
     s = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<s>\1</s>", s)
-    return re.sub(r"\x00(\d+)\x00", lambda m: _code_span(codes[int(m.group(1))]), s)
+    return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], s)
 
 
 # ───────────────────────── 一块一块：标题、列表、表格、代码块、引用 ─────────────────────────
@@ -133,11 +218,25 @@ def _list(items) -> str:
 def _quote(lines) -> str:
     return (f'<table cellspacing="0" cellpadding="0" style="margin-top:2px; margin-bottom:8px;"><tr>'
             f'<td width="3" style="background-color:{theme.LINE};"></td>'
-            f'<td style="padding-left:10px; color:{theme.SUB};">{to_html(chr(10).join(lines))}</td></tr></table>')
+            f'<td style="padding-left:10px; color:{theme.SUB};">{_to_html(chr(10).join(lines))}</td></tr></table>')
 
 
-def to_html(text) -> str:
-    """整段 Markdown → Qt 富文本。普通的几行字之间的换行照样保留（聊天里一行一行写的话不合并成一段）。"""
+def to_html(text, base=None) -> str:
+    """
+    整段 Markdown → Qt 富文本。普通的几行字之间的换行照样保留（聊天里一行一行写的话不合并成一段）。
+    base：图片的相对路径从这个文件夹找（这位 AI 的工作目录）；不给就只认完整路径。
+    """
+    if base is None:
+        return _to_html(text)
+    before = _ctx["base"]
+    _ctx["base"] = base
+    try:
+        return _to_html(text)
+    finally:
+        _ctx["base"] = before
+
+
+def _to_html(text) -> str:
     lines = (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     out, para = [], []
 

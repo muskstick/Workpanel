@@ -9,6 +9,9 @@ AI 团队层级的画布（和 C# 版 Views/OrgView.Canvas.cs 一样）：方框
 方框记的坐标（X / Y）和下面这些方法收的点都是画布坐标（没缩放时的像素），鼠标的位置进来时先除以缩放。
 
 测试可以直接调用：surface.node_pressed(a, 点) / dot_pressed(a, 点) / drag_to(点) / end_drag(点)，点是画布上的坐标。
+
+多选（2026-12-07）：在空白处按住拖出一个框，框到的方框（主体和项目方框）都选中；Ctrl+点方框加选、减选；Ctrl+A 全选；Esc 取消。
+按住多选里的一个拖动，一起移动（能撤销）。测试调用 band_start(点) / band_to(点) / band_end(点)。
 """
 import math
 
@@ -71,9 +74,14 @@ class Node(QtWidgets.QFrame):
         self.badge = QtWidgets.QLabel()
         self.full = QtWidgets.QLabel("⚠ 完全放开")
         self.full.setObjectName("FullMark")
+        # 本机权限没配好（开了权限却没选工作目录、工作目录是整个盘……）：见 access.setup_warning
+        self.warn = QtWidgets.QLabel()
+        self.warn.setObjectName("WarnMark")
+        self.warn.hide()
         self.role = QtWidgets.QLabel()
         row.addWidget(self.badge)
         row.addWidget(self.full)
+        row.addWidget(self.warn)
         row.addWidget(self.role, 1)
         lay.addLayout(row)
         lay.addStretch(1)
@@ -92,6 +100,7 @@ class Node(QtWidgets.QFrame):
         self.name.setStyleSheet(f"font-weight:600; font-size:{11 * z:.2f}pt;")
         self.badge.setStyleSheet(f"color:{theme.ACCENT}; font-size:{8 * z:.2f}pt; font-weight:600;")
         self.full.setStyleSheet(f"color:{theme.DANGER}; font-size:{8 * z:.2f}pt; font-weight:600;")
+        self.warn.setStyleSheet(f"color:{theme.DANGER}; font-size:{8 * z:.2f}pt; font-weight:600;")
         self.role.setStyleSheet(f"color:{theme.SUB}; font-size:{8 * z:.2f}pt;")
 
     def agent(self):
@@ -121,15 +130,22 @@ class Node(QtWidgets.QFrame):
         self.badge.setVisible(bool(badge))
         # 完全放开了的主体在方框上标出来，一眼就能看到哪几个是不问你就动手的
         full = access.full_text(k, a)
-        self.full.setVisible(bool(full))
-        self.full.setToolTip(full)
+        # 本机权限没配好的：标在同一个位置（方框窄，有它时“完全放开”的说明并进它的提示里）
+        warn, warn_detail = access.setup_warning(k, a)
         gap = self.row.spacing()
-        used = (self.badge.sizeHint().width() + gap if badge else 0) + (self.full.sizeHint().width() + gap if full else 0)
+        badge_w = self.badge.sizeHint().width() + gap if badge else 0
+        self.warn.setVisible(bool(warn))
+        if warn:
+            self.warn.setText(self.warn.fontMetrics().elidedText(warn, QtCore.Qt.TextElideMode.ElideRight, max(20, inner - badge_w)))
+            self.warn.setToolTip(warn_detail + ("\n" + full if full else ""))
+        self.full.setVisible(bool(full) and not warn)
+        self.full.setToolTip(full)
+        used = badge_w + (self.warn.sizeHint().width() + gap if warn else self.full.sizeHint().width() + gap if full else 0)
         self.role.setText(self.role.fontMetrics().elidedText(a.get("Role") or "", QtCore.Qt.TextElideMode.ElideRight, max(10, inner - used)))
         self.setToolTip(f"代表项目「{via.get('Name')}」：双击打开这个项目的团队；点击选中，按住拖动可以移动位置，右键可以归类、转移、添加、删除"
                         if via is not None else "点击选中，按住拖动可以移动位置；右键可以归类、转移、添加、删除")
         self.setAccessibleName(a.get("Name") or "")
-        self.setAccessibleDescription(full)        # 读屏软件也能读到“完全放开”
+        self.setAccessibleDescription("；".join(x for x in (warn_detail, full) if x))     # 读屏软件也能读到“完全放开”和没配好的地方
         if (self.property("picked") == "true") != picked:
             self.setProperty("picked", "true" if picked else "false")
             self.style().unpolish(self)
@@ -157,7 +173,7 @@ class Node(QtWidgets.QFrame):
             return
         a = self.agent()
         if a is not None:
-            self.surface.node_pressed(a, self._at(e))
+            self.surface.node_pressed(a, self._at(e), ctrl=bool(e.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier))
         e.accept()
 
     def mouseDoubleClickEvent(self, e):
@@ -243,7 +259,7 @@ class ProjectBox(Node):
             return
         p = self.project()
         if p is not None:
-            self.surface.node_pressed(p, self._at(e))
+            self.surface.node_pressed(p, self._at(e), ctrl=bool(e.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier))
         e.accept()
 
     def mouseDoubleClickEvent(self, e):
@@ -326,6 +342,16 @@ class Surface(QtWidgets.QWidget):
         self.panning = False
         self.pan_from = QtCore.QPointF()
         self.pan_h = self.pan_v = 0
+        # 多选：选中的方框编号（主体、项目方框都有）；拖框（按下的点、现在的点、是不是加选、加选前选中的）
+        self.multi = set()
+        self.band = None
+        self.band_now = None
+        self.band_add = False
+        self.band_base = set()
+        # 一起拖动：{编号: 拖之前的 (x, y)}，拖之前整张图的位置（撤销用）
+        self.group = None
+        self.group_before = None
+        self.setFocusPolicy(QtCore.Qt.FocusPolicy.ClickFocus)
 
     # ───────────────────────── 缩放 ─────────────────────────
 
@@ -381,7 +407,7 @@ class Surface(QtWidgets.QWidget):
             if node is None:
                 node = self.nodes[aid] = Node(self, aid)
             node.set_zoom(z)
-            node.update_from(a, sc, picked is a)
+            node.update_from(a, sc, picked is a or aid in self.multi)
             node.show()
             dot = self.dots.get(aid)
             if sc.via(a) is None:           # 代表小项目的方框不能在这里连上下级
@@ -403,9 +429,10 @@ class Surface(QtWidgets.QWidget):
                     self._drop(node)
                 node = self.nodes[pid] = ProjectBox(self, pid)
             node.set_zoom(z)
-            node.update_project(p, self.moving is p)
+            node.update_project(p, self.moving is p or pid in self.multi)
             node.show()
             self.place(pid, sc.x(p), sc.y(p))
+        self.multi &= alive
         for aid in [x for x in self.nodes if x not in alive]:
             self._drop(self.nodes.pop(aid))
         for aid in [x for x in self.dots if x not in alive]:
@@ -425,9 +452,14 @@ class Surface(QtWidgets.QWidget):
         """只换了选中的主体：改改方框的样子就行。"""
         picked = self.view.focus.selected
         for aid, node in self.nodes.items():
+            if isinstance(node, ProjectBox):
+                p = projects.find(self.k, aid)
+                if p is not None:
+                    node.update_project(p, aid in self.multi)
+                continue
             a = org.find(self.k, aid)
             if a is not None:
-                node.update_from(a, self.scene, picked is a)
+                node.update_from(a, self.scene, picked is a or aid in self.multi)
 
     def node(self, agent_id):
         return self.nodes.get(agent_id)
@@ -471,6 +503,14 @@ class Surface(QtWidgets.QWidget):
             pen.setDashPattern([4, 3])
             p.setPen(pen)
             p.drawPath(curve(frm, self.link_end))
+        if self.band is not None and self.band_now is not None:
+            pen = QtGui.QPen(QtGui.QColor(theme.ACCENT), 1.2 / self.z)
+            pen.setDashPattern([4, 3])
+            fill = QtGui.QColor(theme.ACCENT)
+            fill.setAlpha(26)
+            p.setPen(pen)
+            p.setBrush(fill)
+            p.drawRect(QtCore.QRectF(self.band, self.band_now).normalized())
 
     def line_at(self, pos):
         """画布坐标 pos 附近的那条连线（离线 7 个屏幕像素以内都算点中）。"""
@@ -500,14 +540,115 @@ class Surface(QtWidgets.QWidget):
 
     # ───────────────────────── 鼠标 ─────────────────────────
 
-    def node_pressed(self, a, pos):
+    def node_pressed(self, a, pos, ctrl=False):
+        self.setFocus()
+        if ctrl:                                # Ctrl+点：加选、减选，不拖
+            self.toggle(a)
+            return
         # 先记下拖动状态，再选中
         self.down_at = QtCore.QPointF(pos)
         self.drag_started = False
         self.moving = a
         self.grab = QtCore.QPointF(pos.x() - self.scene.x(a), pos.y() - self.scene.y(a))
+        self.group = None
+        aid = a.get("Id") or ""
+        if aid in self.multi and len(self.multi) >= 2:      # 按住的是多选里的一个：一起拖
+            sc = self.scene
+            self.group = {x.get("Id"): (sc.x(x), sc.y(x)) for x in sc.items() if x.get("Id") in self.multi}
+            self.group_before = sc.positions()
+            return
+        if self.multi:
+            self.multi.clear()
+            self.restyle()
         if not self.scene.is_project(a):        # 项目方框不是主体：只拖动，不选中
             self.view.select(a)
+
+    # ───────────────────────── 多选 ─────────────────────────
+
+    def _find(self, item_id):
+        return next((x for x in self.scene.items() if x.get("Id") == item_id), None)
+
+    def in_rect(self, rect):
+        sc = self.scene
+        return {x.get("Id") or "" for x in sc.items()
+                if rect.intersects(QtCore.QRectF(sc.x(x), sc.y(x), org.NODE_W, org.NODE_H))}
+
+    def set_multi(self, ids, live=False):
+        """选中这几个方框。只剩一个主体就是普通的选中；live：拖框的途中（只重画，不改说明）。"""
+        ids = {x for x in ids if self._find(x) is not None}
+        if len(ids) < 2 and not live:
+            self.multi = set()
+            only = self._find(next(iter(ids))) if ids else None
+            self.view.select(only if only is not None and not self.scene.is_project(only) else None)
+            self.restyle()
+            return
+        self.multi = ids
+        if self.view.focus.selected is not None:
+            self.view.select(None)
+        self.restyle()
+        if not live:
+            self.view.set_tip(f"选中了 {len(ids)} 个方框：按住其中一个拖动，一起移动（能撤销）；按住 Ctrl 点方框可以加选、减选；"
+                              "按 Esc 或点空白处取消。")
+
+    def toggle(self, a):
+        ids = set(self.multi) or ({self.view.focus.selected.get("Id")} if self.view.focus.selected is not None else set())
+        aid = a.get("Id") or ""
+        self.set_multi(ids - {aid} if aid in ids else ids | {aid})
+
+    def select_all(self):
+        self.set_multi({x.get("Id") or "" for x in self.scene.items()})
+
+    def band_start(self, pos, add=False):
+        """在空白处按下：开始拖一个框（pos 是画布坐标）。add（按着 Ctrl）：框到的加进已经选中的里面。"""
+        self.setFocus()
+        sel = self.view.focus.selected
+        self.band = self.band_now = QtCore.QPointF(pos)
+        self.band_add = add
+        self.band_base = (set(self.multi) or ({sel.get("Id")} if sel is not None else set())) if add else set()
+        if not add:
+            self.multi = set()
+            self.view.select(None)
+            self.restyle()
+
+    def band_to(self, pos):
+        if self.band is None:
+            return
+        self.band_now = QtCore.QPointF(pos)
+        self.set_multi(self.band_base | self.in_rect(QtCore.QRectF(self.band, self.band_now).normalized()), live=True)
+        self.auto_scroll(pos)
+        self.update()
+
+    def band_end(self, pos=None):
+        """松开：框到的都选中。pos 为 None：取消了（Esc），回到拖之前选中的样子。"""
+        if self.band is None:
+            return
+        start, base = self.band, self.band_base
+        self.band = self.band_now = None
+        self.update()
+        dist = QtWidgets.QApplication.startDragDistance() / self.z
+        if pos is None or (abs(pos.x() - start.x()) < dist and abs(pos.y() - start.y()) < dist):
+            self.set_multi(base)            # 只是点了一下空白处（不按 Ctrl 时 base 是空的：都不选）
+            return
+        self.set_multi(base | self.in_rect(QtCore.QRectF(start, pos).normalized()))
+
+    def keyPressEvent(self, e):
+        if e.key() == QtCore.Qt.Key.Key_A and e.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier:
+            self.select_all()
+            e.accept()
+            return
+        if e.key() == QtCore.Qt.Key.Key_Escape:
+            if self.band is not None:
+                self.band_end(None)
+            elif self.moving is not None or self.linking is not None:
+                self.end_drag(None)
+            elif self.multi:
+                self.set_multi(set())
+            else:
+                e.ignore()              # 没什么可取消的：交给外面（全屏窗口里就是退出全屏）
+                return
+            e.accept()
+            return
+        super().keyPressEvent(e)
 
     def dot_pressed(self, a, pos):
         self.down_at = self.link_end = QtCore.QPointF(pos)
@@ -525,7 +666,9 @@ class Surface(QtWidgets.QWidget):
         if not self.drag_started and abs(pos.x() - self.down_at.x()) < dist and abs(pos.y() - self.down_at.y()) < dist:
             return          # 手抖不算拖
         self.drag_started = True
-        if self.moving is not None:
+        if self.moving is not None and self.group:
+            self._drag_group(pos)
+        elif self.moving is not None:
             a = self.moving
             z = self.z
             w0, h0 = self.width() / z, self.height() / z          # 画布坐标
@@ -546,6 +689,24 @@ class Surface(QtWidgets.QWidget):
         self.auto_scroll(pos)
         self.update()
 
+    def _drag_group(self, pos):
+        """多选的方框跟着按住的那个一起挪（整组不会挪出左边、上边；拖到边上画布跟着变大）。"""
+        aid = self.moving.get("Id") or ""
+        x0, y0 = self.group[aid]
+        dx = max(round(pos.x() - self.grab.x() - x0), -min(p[0] for p in self.group.values()))
+        dy = max(round(pos.y() - self.grab.y() - y0), -min(p[1] for p in self.group.values()))
+        z = self.z
+        w, h = self.width() / z, self.height() / z
+        right = max(p[0] for p in self.group.values()) + dx + org.NODE_W + 80
+        bottom = max(p[1] for p in self.group.values()) + dy + org.NODE_H + DOT + 80
+        if right > w or bottom > h:
+            self.resize(round(max(w, min(right + 200, 20000)) * z), round(max(h, min(bottom + 200, 20000)) * z))
+        for gid, (gx, gy) in self.group.items():
+            item = self._find(gid)
+            if item is not None:
+                self.scene.move(item, gx + dx, gy + dy)
+                self.place(gid, gx + dx, gy + dy)
+
     def auto_scroll(self, pos):
         """拖到看得见的区域边上时，画布跟着滚动。"""
         scroll = self.view.scroll
@@ -565,11 +726,23 @@ class Surface(QtWidgets.QWidget):
 
     def end_drag(self, drop=None):
         """结束移动或连线。drop：松开的位置；None = 拖动被打断了。"""
-        frm, moved, started = self.linking, self.moving, self.drag_started
+        frm, moved, started, group = self.linking, self.moving, self.drag_started, self.group
         if frm is None and moved is None:
             return
         self.linking = self.moving = None
+        self.group = None
         self.drag_started = False
+        if group and moved is not None:
+            if started and drop is not None:
+                self.view.focus.remember({"What": f"一起移动 {len(group)} 个方框", "Before": self.group_before,
+                                          "After": self.scene.positions()})
+            elif started:                       # 拖到一半被打断：放回原处
+                for gid, (gx, gy) in group.items():
+                    item = self._find(gid)
+                    if item is not None:
+                        self.scene.move(item, gx, gy)
+            elif drop is not None:              # 多选里点了一下（没拖）：只选它
+                self.set_multi({moved.get("Id") or ""})
         if frm is not None and drop is not None:
             other = self.agent_at(drop, frm) or self.project_at(drop)
             if other is not None:
@@ -619,7 +792,8 @@ class Surface(QtWidgets.QWidget):
             return
         if e.button() == QtCore.Qt.MouseButton.LeftButton:
             if self.line_at(self.to_canvas(e.position())) is None:
-                self.view.select(None)
+                # 空白处按住拖：拖出一个框，框到的方框都选中（按着 Ctrl 是加选）
+                self.band_start(self.to_canvas(e.position()), bool(e.modifiers() & QtCore.Qt.KeyboardModifier.ControlModifier))
         e.accept()
 
     def mouseDoubleClickEvent(self, e):
@@ -641,6 +815,12 @@ class Surface(QtWidgets.QWidget):
             scroll.horizontalScrollBar().setValue(int(self.pan_h - d.x()))
             scroll.verticalScrollBar().setValue(int(self.pan_v - d.y()))
             return
+        if self.band is not None:
+            if e.buttons() & QtCore.Qt.MouseButton.LeftButton:
+                self.band_to(self.to_canvas(e.position()))
+            else:
+                self.band_end(self.to_canvas(e.position()))
+            return
         if not e.buttons():
             hit = self.line_at(self.to_canvas(e.position()))
             self.setCursor(QtCore.Qt.CursorShape.PointingHandCursor if hit is not None and not hit[2] else QtCore.Qt.CursorShape.ArrowCursor)
@@ -648,6 +828,8 @@ class Surface(QtWidgets.QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() == QtCore.Qt.MouseButton.MiddleButton and self.panning:
             self.end_pan()
+        elif e.button() == QtCore.Qt.MouseButton.LeftButton and self.band is not None:
+            self.band_end(self.to_canvas(e.position()))
 
     def end_pan(self):
         if not self.panning:

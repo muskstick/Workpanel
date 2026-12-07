@@ -30,10 +30,12 @@ STYLE = f"""
 #ThinkTxt {{ color:{theme.SUB}; font-size:9pt; border-left:2px solid {theme.LINE}; padding-left:10px; margin:4px 0 4px 6px; background:transparent; }}
 #Bubble {{ border-radius:10px; background:{theme.CARD}; border:1px solid {theme.LINE}; }}
 #Bubble[kind="mine"] {{ background:{theme.ACCENT}; border:1px solid {theme.ACCENT}; }}
+#Bubble[kind="withdrawn"] {{ background:{theme.SOFT}; border:1px dashed {theme.LINE}; }}
 #Bubble[kind="boss"] {{ background:#FFF7E3; border:1px solid #EFD9A7; }}
 #Bubble[kind="tool"] {{ background:transparent; border:none; border-radius:0; }}
 #Txt {{ color:{theme.TEXT}; font-size:10pt; background:transparent; }}
 #Txt[kind="mine"] {{ color:white; }}
+#Txt[kind="withdrawn"] {{ color:{theme.SUB}; }}
 #Txt[kind="tool"] {{ color:{theme.SUB}; font-size:9pt; }}
 #Txt[err="true"] {{ color:{theme.DANGER}; }}
 #Empty {{ color:{theme.SUB}; }}
@@ -131,20 +133,22 @@ class WrapLabel(QtWidgets.QLabel):
             self.setText(text)
             self.updateGeometry()
 
-    def set_markdown(self, text):
+    def set_markdown(self, text, base=None):
         """
-        AI 写的字：有 Markdown 写法（**粗体**、# 标题、列表、表格、代码块……）就按样式显示，不再露出符号；
-        没有的话和 set_text 一样照原样显示。流式输出时每来一段都会调用，原文没变就什么都不做。
+        AI 写的字：有 Markdown 写法（**粗体**、# 标题、列表、表格、代码块、![说明](图片路径)……）就按样式显示，
+        不再露出符号；没有的话和 set_text 一样照原样显示。流式输出时每来一段都会调用，原文没变就什么都不做。
+        base：图片写的是相对路径时从这个文件夹找（这位 AI 的工作目录）。
         """
         md = importlib.import_module("wp.ui.widgets.chat_markdown")
         rich = md.has_markup(text)
         fmt = QtCore.Qt.TextFormat.RichText if rich else QtCore.Qt.TextFormat.PlainText
-        if text == self._raw and self.textFormat() == fmt:
+        if text == self._raw and self.textFormat() == fmt and base == getattr(self, "_base", None):
             return
         self._raw = text
+        self._base = base
         self._hint = None
         self.setTextFormat(fmt)
-        self.setText(md.to_html(text) if rich else text)
+        self.setText(md.to_html(text, base) if rich else text)
         self.updateGeometry()
 
     def changeEvent(self, e):
@@ -229,7 +233,7 @@ class Bubble(QtWidgets.QWidget):
         self.text.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse |
                                           QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard |
                                           QtCore.Qt.TextInteractionFlag.LinksAccessibleByMouse)
-        self.text.setOpenExternalLinks(True)        # AI 回答里的 [文字](https://…) 链接：点了用浏览器打开（只排版 http / https 的）
+        self.text.setOpenExternalLinks(True)        # AI 回答里的 [文字](https://…) 链接：点了用浏览器打开；![说明](图片) 的小图：点了用看图程序打开原图
         self.text.setCursor(QtCore.Qt.CursorShape.IBeamCursor)
         fl.addWidget(self.text)
         # 用户附上的文件、图片（附件发出去就不会再变，只做一次）
@@ -240,6 +244,10 @@ class Bubble(QtWidgets.QWidget):
             fl.addWidget(self.atts)
         cl.addWidget(self.frame)
         if mine:
+            # 你自己说的话：右键可以复制；它还没收到（或还没开始回应）时可以撤回
+            for w in (self.frame, self.text):
+                w.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+                w.customContextMenuRequested.connect(lambda pos, w=w: self._menu(w.mapToGlobal(pos)))
             row.addStretch(1)
             row.addWidget(col)
         else:
@@ -248,6 +256,35 @@ class Bubble(QtWidgets.QWidget):
         self._shown = None
         self._colors = None
         self.refresh()
+
+    def _menu(self, where):
+        """右键菜单：复制；它在干活时还可以撤回（还没交给它的插话、它还没开始回应的那句话）。"""
+        k, agent, m = self.owner.k, self.owner.agent, self.msg
+        menu = QtWidgets.QMenu(self)
+        menu.setObjectName("BubbleMenu")
+        copy = menu.addAction("复制")
+        copy.triggered.connect(lambda: QtWidgets.QApplication.clipboard().setText(m.get("Content") or ""))
+        aid = (agent or {}).get("Id")
+        runner = importlib.import_module("wp.agents.runner")
+        if aid and model.is_busy(k, aid) and not m.get("Withdrawn"):
+            ok, why = runner.can_withdraw(k, aid, m)
+            act = menu.addAction("撤回这句话（" + why.rstrip("。") + "）" if ok else "撤回不了：" + why)
+            act.setObjectName("WithdrawAction")
+            act.setEnabled(ok)
+            act.triggered.connect(lambda: self.withdraw())
+        self.owner.last_menu = menu         # 测试用：看菜单里有什么
+        menu.popup(where)
+        return menu
+
+    def withdraw(self):
+        """撤回这句话：成功的话文字放回输入框（没在打字时），可以改了再发。"""
+        k, agent, m = self.owner.k, self.owner.agent, self.msg
+        runner = importlib.import_module("wp.agents.runner")
+        ok, why = runner.withdraw(k, (agent or {}).get("Id"), m)
+        if ok:
+            k.bus.emit("message-withdrawn", (agent or {}).get("Id"), m.get("Content") or "", list(m.get("Attachments") or []))
+        self.refresh()
+        return ok, why
 
     def _toggle_think(self):
         opened = self.owner.think_open(self.msg)
@@ -262,7 +299,8 @@ class Bubble(QtWidgets.QWidget):
         thinking = m.get("Thinking") or ""
         show_thinking = bool(thinking) and bool(model.cfg(self.owner.k).get("ShowThinking", True))
         error = bool(m.get("IsError"))
-        kind = "tool" if role == "tool" else "mine" if mine else "boss" if role == "user" else "ai"
+        kind = ("tool" if role == "tool" else ("withdrawn" if m.get("Withdrawn") else "mine") if mine
+                else "boss" if role == "user" else "ai")
         colors = (kind, error)
         if colors != self._colors:
             # 样式写在整个列表的样式表里（STYLE），这里只换标记（一条一条地设样式表太慢）。要在显示之前设好
@@ -275,15 +313,16 @@ class Bubble(QtWidgets.QWidget):
                     w.style().unpolish(w)
                     w.style().polish(w)
         sender = m.get("From") or ""
-        who = "" if role == "tool" or mine else (
-            (f"同事「{sender}」找它商量" if m.get("Peer") else f"上级「{sender}」交给它的任务") if role == "user" else (m.get("AiName") or ""))
+        who = "已撤回，它没有收到" if mine and m.get("Withdrawn") else "" if role == "tool" or mine else (
+            (f"「{sender}」找它商量" if m.get("Peer") else f"上级「{sender}」交给它的任务") if role == "user" else (m.get("AiName") or ""))
         opened = show_thinking and self.owner.think_open(m)
         shown = (content, thinking if opened else "", show_thinking, opened, who)
         if shown != self._shown:
             self._shown = shown
             # AI 写的字（回答、上级 / 同事交下来的话）按 Markdown 排版；你自己说的话、操作记录、出错信息照原样
             if kind in ("ai", "boss") and not error:
-                self.text.set_markdown(content)
+                wd = ((self.owner.agent or {}).get("WorkDir") or "").strip()
+                self.text.set_markdown(content, os.path.abspath(wd) if wd and os.path.isdir(wd) else None)
             else:
                 self.text.set_text(content)
             self.text.setVisible(bool(content))

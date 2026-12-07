@@ -3,10 +3,16 @@
 再加上 C# 版没有的：找用户允许它找的同事商量（ask_peer）。
 这几样不碰用户的文件，所以 Claude Code 驱动的主体也通过工作台自带的通道拿到它们。
 """
+import os
+import re
+
 from wp.agents import team_util, tools_files
 from wp.core import model, store
 
 MAX_DEPTH = 4
+MAX_IMAGES = 6          # 派活、打回、找人商量一次最多附这么多张图片；汇报里也最多交回这么多张
+IMAGES_HELP = ("要给对方看的图片：图片文件的路径（可以写相对你工作目录的路径），一次最多 6 张。"
+               "只能是你工作目录里的图片；工作台会把图真正附给对方，它能直接看到。")
 
 
 def _p(name, type_, description, required):
@@ -17,6 +23,8 @@ def define(name, description, *params):
     props, required = {}, []
     for pname, ptype, pdesc, preq in params:
         props[pname] = {"type": ptype, "description": pdesc}
+        if ptype == "array":                    # 目前只用到“一串文字”（图片路径）
+            props[pname]["items"] = {"type": "string"}
         if preq:
             required.append(pname)
     return {"name": name, "description": description, "parameters": {"type": "object", "properties": props, "required": required}}
@@ -36,7 +44,8 @@ def team_tools(k, a):
                             "把一项任务交给你的一位直接下级去做，并拿回它的结果。对方看不到你和用户的对话，所以任务描述要写完整。"
                             "几件互不相干的事可以同时交给几位下级。下级还可以把任务再交给它自己的下级，最多往下传 " + str(MAX_DEPTH) + " 层。",
                             _p("agent", "string", "直接下级的名称", True),
-                            _p("task", "string", "任务的完整描述：要做什么、背景、期望的结果", True)))
+                            _p("task", "string", "任务的完整描述：要做什么、背景、期望的结果", True),
+                            _p("images", "array", IMAGES_HELP, False)))
     # 上级验收（用户在「团队设置」里打开的）：能派活的上级，还要能验收、打回下级的汇报
     if c.get("RequireReview") and any(t["name"] == "delegate_task" for t in tools):
         tools.append(define("accept_report", "验收通过一位直接下级的汇报：你检查过了，它做的这件事合格。",
@@ -46,16 +55,18 @@ def team_tools(k, a):
                             "打回一位直接下级的汇报：它做的不合格。写清楚哪里不行、要怎么改，它会接着改（之前做过的它都记得），改完再汇报给你。"
                             "同一件事打回的次数有上限，到了上限整件事会停下来交给用户。",
                             _p("agent", "string", "直接下级的名称", True),
-                            _p("problems", "string", "哪里不行、要怎么改，写具体", True)))
+                            _p("problems", "string", "哪里不行、要怎么改，写具体", True),
+                            _p("images", "array", IMAGES_HELP, False)))
     # 用户允许它直接找的同事（「AI 明细」里勾的）：不经过上级，直接把话发给对方、拿回对方的回复
     allowed = peers(k, a)
     if allowed:
         names = "、".join(f"「{x.get('Name', '')}」" for x in allowed)
         tools.append(define("ask_peer",
-                            f"直接找一位同事商量：把话发给它，等它回复（用户允许你找的：{names}）。对方不是你的下级，"
-                            "它按自己的职责和判断回复，不需要你验收；它看不到你和用户的对话，所以背景要写清楚。",
-                            _p("agent", "string", "同事的名称", True),
-                            _p("message", "string", "要对它说的话：想问什么、请它看什么、背景是什么", True)))
+                            f"直接找人商量：把话发给对方，等它回复（你能直接找的：{names}；上级和直接下级默认就能找）。"
+                            "这不是派活：给下级派正式任务（要它交回、你验收）用 delegate_task。对方看不到你和用户的对话，所以背景要写清楚。",
+                            _p("agent", "string", "对方的名称", True),
+                            _p("message", "string", "要对它说的话：想问什么、请它看什么、背景是什么", True),
+                            _p("images", "array", IMAGES_HELP, False)))
     if a.get("CanCreateSubordinates"):
         tools.append(define("create_subordinate",
                             "申请新建一个你的直接下级，用来分担任务。用户会先看到并决定是否同意。"
@@ -121,10 +132,96 @@ def read_session(k, a, args, ctx):
     lines = [f"「{name}」的会话，共 {len(every)} 条，下面是最近的 {len(shown)} 条："]
     for m in shown:
         role = m.get("Role")
-        who = (("用户" if not m.get("From") else f"同事 {m['From']}" if m.get("Peer") else f"上级 {m['From']}") if role == "user"
+        who = (("用户" if not m.get("From") else f"{m['From']}（找它商量）" if m.get("Peer") else f"上级 {m['From']}") if role == "user"
                else "（操作）" if role == "tool" else name)
         lines.append(f"[{_time(m)}] {who}：{m.get('Content', '')}")
     return tools_files.ok("\n".join(lines) + "\n", f"读到 {len(shown)} 条")
+
+
+# ───────────────────────── 图片：派活、打回、找人商量时附上；汇报里交回 ─────────────────────────
+
+_MD_IMAGE = re.compile(r"!\[([^\]\n]*)\]\(\s*<?([^)<>\n]+?)>?\s*\)")
+
+
+def _as_image(k, a, path_text, keep=True):
+    """
+    a 工作目录里的一张图片 → 附件（dict）。不行时返回 (None, 原因)。和读文件一样的检查：出了工作目录、密钥、禁区都不行。
+    keep=False：只是临时给对方看（汇报里带的图），不在数据文件夹里另存一份（见 wp.agents.attachments.from_file）。
+    """
+    from wp.agents import attachments as attaching
+    from wp.agents import tools
+    if tools_files.files_level(a) == "None":
+        return None, "你没有看文件的权限"
+    full, error = tools_files.resolve(k, a, path_text)
+    if full is None:
+        return None, error
+    if not os.path.isfile(full):
+        return None, "没有这个文件"
+    ext = os.path.splitext(full)[1].lower()
+    if ext not in attaching.SENDABLE and ext not in attaching.CONVERTIBLE:
+        return None, "不是图片（只认 png、jpg、gif、webp 这类）"
+    try:
+        att = tools.on_ui(k, lambda: attaching.from_file(k, full, keep=keep))        # 读写图片要在界面线程
+    except ValueError as e:
+        return None, str(e)
+    if (att or {}).get("Kind") != "image":
+        return None, "这张图片打不开"
+    return att, None
+
+
+def _sender_images(k, a, args):
+    """派活、打回、找人商量时附的图片（args["images"]：一串路径，也认用换行或分号隔开的一段字）。返回 (附件列表, 出错原因)。"""
+    raw = (args or {}).get("images")
+    if raw in (None, "", []):
+        return [], None
+    items = raw if isinstance(raw, list) else re.split(r"[\n;；]+", str(raw))
+    paths = [str(x).strip().strip('"') for x in items if str(x).strip()]
+    if len(paths) > MAX_IMAGES:
+        return None, f"一次最多附 {MAX_IMAGES} 张图片"
+    atts = []
+    for path_text in paths:
+        att, error = _as_image(k, a, path_text)
+        if att is None:
+            return None, f"图片「{path_text}」附不上：{error}"
+        atts.append(att)
+    return atts, None
+
+
+def _report_images(k, sub, text):
+    """
+    汇报（或回复）里用 ![说明](路径) 写上的图片：在它（sub）的工作目录里的，做成附件交给上级看。
+    返回 (附件列表, 附不上的说明)。最多 MAX_IMAGES 张。
+    """
+    atts, skipped, seen = [], [], set()
+    for _alt, path_text in _MD_IMAGE.findall(text or ""):
+        key = os.path.normcase(os.path.normpath(path_text.strip().strip('"')))
+        if key in seen:                 # 同一张图写了好几次：只附一次
+            continue
+        seen.add(key)
+        if len(atts) >= MAX_IMAGES:
+            skipped.append(f"「{path_text}」（超过 {MAX_IMAGES} 张）")
+            continue
+        att, error = _as_image(k, sub, path_text.strip(), keep=False)
+        if att is None:
+            skipped.append(f"「{path_text}」（{error}）")
+        else:
+            atts.append(att)
+    return atts, skipped
+
+
+def _with_report_images(k, sub, outcome, reply):
+    """把对方回复里的图片附进结果（outcome["images"]），并在文字后面说一句附了几张、哪几张没附上。"""
+    atts, skipped = _report_images(k, sub, reply)
+    if atts:
+        outcome["images"] = atts
+        outcome["text"] += f"\n\n（「{sub.get('Name', '')}」在里面附了 {len(atts)} 张图片，已经附在下面给你看。）"
+    if skipped:
+        outcome["text"] += "\n（这些图片没能附上：" + "、".join(skipped) + "。）"
+    return outcome
+
+
+def _sent_note(atts):
+    return f"（附了 {len(atts)} 张图片）" if atts else ""
 
 
 # ───────────────────────── 派活 ─────────────────────────
@@ -158,17 +255,20 @@ def delegate(k, a, args, ctx):
     if review and last is not None and last["awaiting"]:
         return tools_files.fail(f"「{name}」上一次的汇报你还没有验收：先用 accept_report 验收通过，或用 send_back 打回，再交新的任务给它。",
                                 "上一次还没验收")
+    atts, error = _sender_images(k, a, args)
+    if atts is None:
+        return tools_files.fail(error + "。任务没有交出去。", "图片附不上")
     try:
-        reply = runner.run_and_wait(k, target["Id"], _s(args, "task"), from_agent=a, ctx=ctx)
+        reply = runner.run_and_wait(k, target["Id"], _s(args, "task"), from_agent=a, ctx=ctx, attachments=atts)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             raise
         return tools_files.fail(f"「{name}」没能完成：{e}", "对方出错了")
     text = reply if (reply or "").strip() else "（对方没有给出文字结果）"
     if not review:
-        return tools_files.ok(text, f"「{name}」已完成")
+        return _with_report_images(k, target, tools_files.ok(text, f"「{name}」已完成{_sent_note(atts)}"), reply)
     item = ctx.job.add(a["Id"], target["Id"], _s(args, "task"))
-    return tools_files.ok(text + review_footer(k, item), f"「{name}」已汇报，等你验收")
+    return _with_report_images(k, target, tools_files.ok(text + review_footer(k, item), f"「{name}」已汇报，等你验收"), reply)
 
 
 def _reviewable(k, a, args, ctx):
@@ -218,12 +318,15 @@ def send_back(k, a, args, ctx):
                       else f"已经打回了 {item['send_backs']} 次还不合格，到了你定的上限（{limit} 次）"))
         return tools_files.fail("这件事打回的次数到了用户定的上限，工作台让整件事先停下来，交给用户决定。", "到了打回上限")
 
+    atts, error = _sender_images(k, a, args)
+    if atts is None:
+        return tools_files.fail(error + "。没有打回。", "图片附不上")
     n = item["send_backs"] + 1
     text = (f"【打回重做，第 {n} 次】你上一次的汇报没有通过检查。问题：\n{(_s(args, 'problems') or '').strip()}\n\n"
             f"原来的任务：\n{tools_files.clip(item['task'], 1500)}\n\n请按上面的问题改好，再把结果汇报上来。")
     item["awaiting"] = False
     try:
-        reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx)
+        reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx, attachments=atts)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             item["awaiting"] = True     # 改到一半被打断了：上一次的汇报照旧等着验收，不能就这么算了
@@ -233,31 +336,62 @@ def send_back(k, a, args, ctx):
         return tools_files.fail(f"「{name}」没能改完：{e}", "对方出错了")
     item["send_backs"] = n
     item["awaiting"] = True
-    return tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）") + review_footer(k, item),
-                          f"「{name}」改好后又汇报了，等你验收")
+    return _with_report_images(k, target, tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）") + review_footer(k, item),
+                                                         f"「{name}」改好后又汇报了，等你验收"), reply)
 
 
 # ───────────────────────── 找同事商量 ─────────────────────────
 
-def peers(k, a):
-    """
-    用户允许 a 直接找的那些主体（a 的 TalkIds，还在的；不含它自己；只算同一个大项目里的，大项目之间互相隔离）。
-    它自己的直接下级不算“同事”：那是给它派活的（delegate_task），不然说明里一边说是下级、一边说“不能派活”，模型会糊涂。
-    """
+def hierarchy_peers(k, a):
+    """上下级：它的上级和直接下级。上下级之间默认就能直接沟通，不用用户勾（这层关系是用户自己连的）。"""
+    out = []
+    boss = team_util.parent(k, a)
+    if boss is not None and boss.get("Id") != (a or {}).get("Id"):
+        out.append(boss)
+    for kid in team_util.children(k, a):
+        if all(x is not kid for x in out):
+            out.append(kid)
+    return out
+
+
+def colleague_peers(k, a):
+    """用户另外允许它直接找的同事（a 的 TalkIds，还在的；不含它自己和上下级；只算同一个大项目里的，大项目之间互相隔离）。"""
     from wp.agents import projects
+    hier = hierarchy_peers(k, a)
     out = []
     for pid in (a or {}).get("TalkIds") or []:
         t = model.find_agent(k, pid)
-        if (t is not None and t.get("Id") != a.get("Id") and all(x is not t for x in out) and projects.same_team(k, a, t)
-                and t.get("ParentId") != a.get("Id")):
+        if (t is not None and t.get("Id") != a.get("Id") and all(x is not t for x in out + hier)
+                and projects.same_team(k, a, t)):
             out.append(t)
     return out
 
 
+def peers(k, a):
+    """它能直接找的全部主体：上下级（默认就能）+ 用户允许的同事。"""
+    return hierarchy_peers(k, a) + colleague_peers(k, a)
+
+
+def _role(a, target):
+    """a 对 target 来说是谁：上级 / 下级 / 同事。"""
+    if target.get("ParentId") and target.get("ParentId") == a.get("Id"):
+        return "上级"
+    if a.get("ParentId") and a.get("ParentId") == target.get("Id"):
+        return "下级"
+    return "同事"
+
+
+_TAILS = {
+    "上级": "（这是你的上级找你商量，不是要你交回、验收的正式任务：直接回复它就行。）",
+    "下级": "（这是你的下级找你商量：直接回复它就行。要它做正式的事，还是用派活。）",
+    "同事": "（它不是你的上级：按你自己的职责和判断回复，你的回复会直接交给它。）",
+}
+
+
 def ask_peer(k, a, args, ctx):
     """
-    直接找一位同事商量：对方用自己的权限、按自己的职责做这一轮（改文件、运行命令照样按对方的设置问用户），回复交回来。
-    只能找用户在「AI 明细」里允许它找的；对方正忙（包括正等着它这边回复）时不找，免得互相等成死结。
+    直接找人商量：上下级默认就能找，别的同事要用户在「AI 明细」里允许。对方用自己的权限、按自己的职责做这一轮
+    （改文件、运行命令照样按对方的设置问用户），回复交回来。对方正忙（包括正等着它这边回复）时不找，免得互相等成死结。
     """
     from wp.agents import run_context, runner
     wanted = _s(args, "agent") or ""
@@ -265,7 +399,7 @@ def ask_peer(k, a, args, ctx):
     allowed = peers(k, a)
     if target is None or not any(x is target for x in allowed):
         names = "、".join(f"「{x.get('Name', '')}」" for x in allowed) or "（没有）"
-        return tools_files.fail(f"用户没有允许你直接找「{wanted}」。你能直接找的：{names}。确实需要的话，请告诉用户到「AI 团队」里给你开。",
+        return tools_files.fail(f"你不能直接找「{wanted}」。你能直接找的：{names}（上级和直接下级默认就能找；别的同事要用户在「AI 团队」里允许）。",
                                 "未授权")
     message = (_s(args, "message") or "").strip()
     if not message:
@@ -274,17 +408,26 @@ def ask_peer(k, a, args, ctx):
         return tools_files.fail("这件事已经转了太多层，请自己完成或把结果报给上级。", "层级过深")
     name = target.get("Name", "")
     if model.is_busy(k, target.get("Id")):
+        waiting = getattr(ctx, "from_agent", None)
+        if waiting is not None and waiting.get("Id") == target.get("Id"):
+            # 上级把这件事交给它、正等着它交回：上级那一轮卡在“等你”上，回复不了
+            return tools_files.fail(f"「{name}」是你的上级，正在等你交回这件事的结果，现在没法回复你。"
+                                    "有问题就写进你的汇报里交回去，它看了会回复你（打回重做或者重新交代）。", "上级在等你交回")
         return tools_files.fail(f"「{name}」正在忙（在处理别的事，或者正等着你这边的回复），现在找不了它。可以稍后再找，或者先自己往下做。",
                                 "对方正忙")
-    text = (f"【同事「{a.get('Name', '')}」找你商量】\n{message}\n\n"
-            "（它不是你的上级：按你自己的职责和判断回复，你的回复会直接交给它。）")
+    atts, error = _sender_images(k, a, args)
+    if atts is None:
+        return tools_files.fail(error + "。话没有发出去。", "图片附不上")
+    role = _role(a, target)
+    text = f"【{role}「{a.get('Name', '')}」找你商量】\n{message}\n\n{_TAILS[role]}"
     try:
-        reply = runner.run_and_wait(k, target["Id"], text, from_name=a.get("Name", ""), ctx=ctx, peer=True)
+        reply = runner.run_and_wait(k, target["Id"], text, from_name=a.get("Name", ""), ctx=ctx, peer=True, attachments=atts)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             raise
         return tools_files.fail(f"「{name}」没能回复：{e}", "对方出错了")
-    return tools_files.ok(reply if (reply or "").strip() else "（对方没有给出文字回复）", f"「{name}」回复了")
+    return _with_report_images(k, target, tools_files.ok(reply if (reply or "").strip() else "（对方没有给出文字回复）",
+                                                         f"「{name}」回复了{_sent_note(atts)}"), reply)
 
 
 # ───────────────────────── 新建下级 ─────────────────────────

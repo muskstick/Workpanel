@@ -9,7 +9,7 @@
     <AssemblyName>Workpanel</AssemblyName>
     <RootNamespace>Workpanel</RootNamespace>
     <!-- 版本号：发布新版本时由 tools\release.ps1 改。面板「设置 → 程序」里显示，检查更新时拿它和更新仓库里的比 -->
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <!-- 更新仓库（“账号/仓库名”）：面板从它最新的发布里下载新版本 -->
     <UpdateRepo>muskstick/Workpanel-updates</UpdateRepo>
     <!-- 入口在 Connect\ToolRelay.cs 的 Program.Main：平时打开工作台；带“tool-relay”参数启动时只当传话筒、不开窗口 -->

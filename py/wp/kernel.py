@@ -411,9 +411,78 @@ class Kernel:
         return True
 
 
+def _instance_name(data_dir):
+    """同一个数据文件夹只开一个工作台：按数据文件夹起的名字（测试用的临时数据文件夹各是各的）。"""
+    import hashlib
+    return "Workpanel-" + hashlib.sha1(str(data_dir).lower().encode("utf-8")).hexdigest()[:16]
+
+
+def _call_existing(name, tries=10):
+    """已经开着的那个工作台：叫它到前面来。叫到了返回 True。"""
+    from PySide6 import QtNetwork
+    for _ in range(tries):
+        sock = QtNetwork.QLocalSocket()
+        sock.connectToServer(name)
+        if sock.waitForConnected(300):
+            sock.write(b"show\n")
+            sock.flush()
+            sock.waitForBytesWritten(1000)
+            sock.disconnectFromServer()
+            return True
+        time.sleep(0.2)         # 它可能刚开、通道还没建好
+    return False
+
+
+def _single_instance(app):
+    """
+    同一个数据文件夹只能开一个工作台：两个同时开着，各自在内存里存一份设置，后关的会把先关的那个的改动盖掉。
+    已经有一个开着：叫它到前面来，返回 None（这一个就不开了）。否则返回 (锁, 通道)——要一直留着。
+    锁文件用来判断（那个工作台没了，锁会被认出来是空的、自动接手）；本机通道用来叫它到前面来。
+    """
+    from PySide6 import QtNetwork
+    data_dir = importlib.import_module("wp.core.store").data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    name = _instance_name(data_dir)
+    lock = QtCore.QLockFile(str(data_dir / ".workpanel.lock"))
+    lock.setStaleLockTime(0)            # 只按“开它的那个程序还在不在”判断，不按时间
+    if not lock.tryLock(0):
+        if _call_existing(name):
+            return None
+        lock.removeStaleLockFile()      # 叫不到：多半是上次没关好留下的，接手
+        if not lock.tryLock(0):
+            return None
+    server = QtNetwork.QLocalServer()
+    QtNetwork.QLocalServer.removeServer(name)
+    server.listen(name)
+
+    def come():
+        while server.hasPendingConnections():
+            conn = server.nextPendingConnection()
+            conn.disconnected.connect(conn.deleteLater)
+        k = _current[0]
+        if k is not None and getattr(k, "window", None) is not None:
+            try:
+                importlib.import_module("wp.ui.dialogs").get_attention(k)       # 最小化了就还原、放到最前面、任务栏闪
+                k.window.toast("工作台已经开着了，就是这一个")
+            except Exception:
+                k.report(sys.exc_info(), "叫出已经开着的工作台")
+    server.newConnection.connect(come)
+    return lock, server
+
+
 def run(argv):
     QtWidgets.QApplication.setHighDpiScaleFactorRoundingPolicy(QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
+    single = _single_instance(app)
+    if single is None:
+        return 0            # 已经有一个开着了，刚才已经把它叫到前面
+    app._workpanel_single = single      # 锁和通道要一直留着，工作台退出时才放开
+    # 工作台按浅色设计：Windows 开了深色模式也用浅色。不然系统自带的部分（弹框、下拉列表）会变成深底，
+    # 和样式表里统一的深色字混在一起看不清（Qt 6.8 起才有这个开关）
+    try:
+        QtGui.QGuiApplication.styleHints().setColorScheme(QtCore.Qt.ColorScheme.Light)
+    except AttributeError:
+        pass
     app.setApplicationName("Workpanel")
     app.setFont(QtGui.QFont("Microsoft YaHei UI", 10))
     icon = ROOT.parent / "Assets" / "Workpanel.ico"

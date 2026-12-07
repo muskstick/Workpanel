@@ -198,6 +198,8 @@ events = {"updated": 0, "changed": 0, "busy": []}
 k.bus.on("message-updated", lambda aid, msg: events.__setitem__("updated", events["updated"] + 1))
 k.bus.on("messages-changed", lambda aid: events.__setitem__("changed", events["changed"] + 1))
 k.bus.on("busy-changed", lambda aid, on: events["busy"].append((aid, on)))
+finished = []
+k.bus.on("run-finished", lambda aid, top, how: finished.append((aid, top, how)))
 
 from wp.agents import runner, scheduler, schedule, tools, tools_files, run_context  # noqa: E402
 from wp.connect import ai_client, model_catalog, net  # noqa: E402
@@ -344,6 +346,7 @@ check(any("无权查看" in l or "已拒绝" in l for l in tool_lines(msgs)) and
       "sessions: a subordinate cannot read its boss's session")
 
 reset(boss, writer)
+finished.clear()
 msgs = run(boss, "CMD-TELL-WRITER: 写一句关于秋天的诗")
 wmsgs = writer["Messages"]
 check(any(m["Role"] == "user" and m.get("From") == "总管" and "写一句关于秋天的诗" in m["Content"] for m in wmsgs)
@@ -352,37 +355,56 @@ check(any(m["Role"] == "user" and m.get("From") == "总管" and "写一句关于
 check(any("把任务交给「写手」" in l and "已完成" in l for l in tool_lines(msgs)) and last_reply(msgs).get("Content", "").startswith("工具结果"),
       "delegate: the boss got the subordinate's reply as the tool result")
 check(not model.is_busy(k, writer["Id"]) and not model.is_busy(k, boss["Id"]), "delegate: both are idle afterwards")
+check((writer["Id"], False, "done") in finished and finished[-1] == (boss["Id"], True, "done"),
+      f"finished: the subordinate's part is not the whole job; the boss finishing is ({finished})")
 
-# 找同事商量（ask_peer）：没允许不能找；允许了就直接把话发过去、拿回回复，对方那边写明是同事、不是上级
-reset(boss, writer)
+# 找同事商量（ask_peer）：同级的同事没允许不能找；允许了就直接把话发过去、拿回回复，对方那边写明是同事、不是上级
+reset(boss, writer, tester)
 writer["TalkIds"] = []
-msgs = run(writer, "CMD-ASK-PEER:总管:帮我看看这句诗顺不顺")
-check(any("未授权" in l for l in tool_lines(msgs)) and not boss["Messages"], "peer: without permission it cannot message a colleague")
-writer["TalkIds"] = [boss["Id"]]
-check("ask_peer" in runner.team_note(k, writer) and "「总管」" in runner.team_note(k, writer),
-      "peer: the system prompt says who it may talk to")
-reset(boss, writer)
-msgs = run(writer, "CMD-ASK-PEER:总管:帮我看看这句诗顺不顺")
-bm = boss["Messages"]
-asked_msg = next((m for m in bm if m["Role"] == "user"), {})
+msgs = run(writer, "CMD-ASK-PEER:测试员:帮我看看这句诗顺不顺")
+check(any("未授权" in l for l in tool_lines(msgs)) and not tester["Messages"], "peer: without permission it cannot message a colleague")
+writer["TalkIds"] = [tester["Id"]]
+note_w = runner.team_note(k, writer)
+check("ask_peer" in note_w and "「测试员」" in note_w and "用户另外允许你直接找这些同事" in note_w,
+      "peer: the system prompt says which colleagues it may talk to")
+reset(boss, writer, tester)
+msgs = run(writer, "CMD-ASK-PEER:测试员:帮我看看这句诗顺不顺")
+tm = tester["Messages"]
+asked_msg = next((m for m in tm if m["Role"] == "user"), {})
 check(asked_msg.get("Peer") is True and asked_msg.get("From") == "写手" and "【同事「写手」找你商量】" in asked_msg.get("Content", "")
       and "帮我看看这句诗顺不顺" in asked_msg.get("Content", ""), "peer: the colleague got the message, marked as coming from a colleague")
-boss_reply = last_reply(bm).get("Content", "")
-check("【同事「写手」找你商量】" in boss_reply and "【上级" not in boss_reply,
-      f"peer: the colleague's model saw it as a colleague asking, not a boss's task ({boss_reply[:50]!r})")
-check(not any("【上级" in (c if isinstance(c, str) else str(c)) for _r, c in runner._history(boss)),
+peer_reply = last_reply(tm).get("Content", "")
+check("【同事「写手」找你商量】" in peer_reply and "【上级" not in peer_reply,
+      f"peer: the colleague's model saw it as a colleague asking, not a boss's task ({peer_reply[:50]!r})")
+check(not any("【上级" in (c if isinstance(c, str) else str(c)) for _r, c in runner._history(tester)),
       "peer: later turns do not turn it into a boss's task either")
-check(any("找「总管」商量" in l and "回复了" in l for l in tool_lines(msgs)) and last_reply(msgs).get("Content", "").startswith("工具结果"),
+check(any("找「测试员」商量" in l and "回复了" in l for l in tool_lines(msgs)) and last_reply(msgs).get("Content", "").startswith("工具结果"),
       "peer: the asker got the colleague's reply as the tool result")
-check(not model.is_busy(k, writer["Id"]) and not model.is_busy(k, boss["Id"]), "peer: both are idle afterwards")
+check(not model.is_busy(k, writer["Id"]) and not model.is_busy(k, tester["Id"]), "peer: both are idle afterwards")
 writer["TalkIds"] = []
-# 自己的直接下级不算“同事”：说明里不会一边说是下级、一边说“不能给它们派活”
+
+# 上下级之间默认可以直接沟通（不用勾）：下级找上级、上级找下级都行；说明里分清上下级和同事
 from wp.agents import tools_team as tools_team_mod  # noqa: E402
-boss["TalkIds"] = [writer["Id"]]
-note = runner.team_note(k, boss)
-check(writer.get("ParentId") == boss["Id"] and not tools_team_mod.peers(k, boss) and "ask_peer" not in note and "delegate_task" in note,
-      "peer: a direct subordinate is never called a colleague (it gets delegated to instead)")
-boss["TalkIds"] = []
+check(not writer.get("TalkIds") and any(x is boss for x in tools_team_mod.peers(k, writer)) and any(x is writer for x in tools_team_mod.peers(k, boss)),
+      "hierarchy: boss and direct subordinates can talk to each other without any ticking")
+note_b = runner.team_note(k, boss)
+check("上下级之间默认可以直接沟通" in note_b and "「写手」" in note_b and "delegate_task" in note_b and "用户另外允许你直接找这些同事" not in note_b,
+      "hierarchy: the boss is told it can talk to its subordinates, and still delegates formal tasks")
+reset(boss, writer)
+msgs = run(writer, "CMD-ASK-PEER:总管:这一段要不要改")
+asked_msg = next((m for m in boss["Messages"] if m["Role"] == "user"), {})
+check("【下级「写手」找你商量】" in asked_msg.get("Content", "") and any("找「总管」商量" in l and "回复了" in l for l in tool_lines(msgs)),
+      "hierarchy: a subordinate asked its boss directly and got the reply")
+# 上级把事交给它、正等它交回时：找上级不会卡死，告诉它把问题写进汇报
+_ctx_sub = run_context.RunContext(k)
+_ctx_sub.from_agent = boss
+model.busy(k).add(boss["Id"])
+try:
+    out = tools_team_mod.ask_peer(k, writer, {"agent": "总管", "message": "这一步怎么做"}, _ctx_sub)
+finally:
+    model.busy(k).discard(boss["Id"])
+check(out.get("is_error") and "写进你的汇报" in out.get("text", ""), "hierarchy: while the boss waits on it, it is told to put the question in its report")
+reset(boss, writer)
 
 # Claude Code 驱动的主体：权限开了、工作目录没选时，说明里写清楚缺的是工作目录（免得以为是权限没生效）
 from wp.connect import claude_code as cc_mod  # noqa: E402

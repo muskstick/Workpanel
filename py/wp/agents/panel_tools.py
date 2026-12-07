@@ -1,9 +1,9 @@
 """
 让 AI 主体查看和修改面板上的内容（和 C# 版 PanelTools.cs 一样）。只有用户在「AI 团队」里给它打开了“修改面板的权限”
-（PanelAccess）才有这些工具。
+（PanelAccess）才有这些工具——项目架构图例外：在项目里的主体没开这个权限也能看、改自己大项目里各个项目的图（见 panel_tools_arch）。
 
 能碰的只有这些：便签、随手记、待办、工作流的步骤、栏目和方框的布局、定时任务，以及服务器的名称、地址、端口、用户名、起始目录。
-每一次修改都先弹确认框（没有“本轮都允许”），改之前整份面板数据先备份一份。
+每一次修改都先弹确认框（没有“本轮都允许”），改之前整份面板数据先备份一份。架构图例外：改动直接生效（见 panel_tools_arch._direct）。
 
 这里没有、以后也不要加的：改任何主体的权限（包括它自己的）、看或改密码和密钥、改 AI 接入、读别的主体的会话。
 道理很简单：权限本身就存在面板数据里，AI 要是能改权限，用户设的其他限制就都不算数了。
@@ -34,7 +34,8 @@ def definitions(k, a):
     from wp.agents import panel_tools_arch, tools_team
     define = tools_team.define
     if not a.get("PanelAccess"):
-        return []
+        # 没开面板权限：别的面板工具都没有，只有项目架构图（限它所在大项目里的项目，改动直接生效）
+        return panel_tools_arch.definitions(k, a)
     widget = _p("widget", "string", "方框的编号（panel_overview 里 # 后面那几位）或标题。面板上这种方框只有一个时可以不填")
     index = _p("index", "integer", "第几条（从 1 开始，顺序以 panel_read 列出的为准）")
     return [
@@ -150,10 +151,11 @@ def describe(name, args):
 def brief(k, a, prefix=""):
     """写进系统提示里的说明。只是说明，限制由下面的代码强制执行。prefix：工具名前面多出来的一段（Claude Code 是 mcp__workpanel__）。"""
     if not a.get("PanelAccess"):
-        return ""
+        from wp.agents import panel_tools_arch
+        return panel_tools_arch.limited_brief(k, a, prefix)
     head = ("用户允许你查看和修改工作台面板上的内容：便签、随手记、待办、工作流的步骤、栏目和方框的布局、定时任务、架构图（方框、连线和挂的资料），以及服务器的名称和地址。"
             f"用名字以 {prefix}panel_ 开头的工具操作，动手前先用 {prefix}panel_overview 看一眼；架构图用 {prefix}arch_read 查看、{prefix}arch_change 修改。"
-            "每一次修改用户都会先确认，被拒绝时不要重复尝试。")
+            "除了架构图，每一次修改用户都会先确认，被拒绝时不要重复尝试；架构图的改动直接生效（挂程序、脚本文件除外）。")
     if tools_files.commands_unconfirmed(a) and tools_files.work_dir_of(a) is not None:
         return head + ("主体的权限、密码和密钥、AI 接入、别的主体的会话、项目和上下级都不在其中：面板工具改不了它们，"
                        "也不要试着通过改文件、运行命令等别的办法去改，需要时请用户自己到界面上操作。")
@@ -165,7 +167,10 @@ def brief(k, a, prefix=""):
 def execute(k, a, name, args, ctx=None):
     """执行一个面板工具，返回 {"text", "is_error", "brief"}。"""
     if not a.get("PanelAccess"):
-        return tools_files.fail("用户没有允许你查看或修改面板。如确实需要，请让用户在「AI 团队」里打开“修改面板的权限”。", "未授权")
+        from wp.agents import panel_tools_arch
+        # 项目架构图例外：没开面板权限也能看、改（只限它所在大项目里的项目，见 panel_tools_arch._find）
+        if not (name in panel_tools_arch.NAMES and panel_tools_arch.allowed_without_panel(k, a)):
+            return tools_files.fail("用户没有允许你查看或修改面板。如确实需要，请让用户在「AI 团队」里打开“修改面板的权限”。", "未授权")
     secret_arg = next((key.lower() for key in (args or {}) if key.lower() in SECRET_ARGS), None)
     if secret_arg:
         return tools_files.fail(f"参数 {secret_arg} 不被接受：登录密码、密钥和服务器的身份指纹只能由用户自己到「设置 → 服务器」里填，AI 改不了。"

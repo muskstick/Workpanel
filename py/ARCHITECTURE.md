@@ -52,6 +52,7 @@
 | `messages-changed` | agent_id | 某个主体的会话多了 / 少了消息 |
 | `message-updated` | agent_id, message(dict) | 正在生成的那条消息内容变了（流式输出，已节流） |
 | `busy-changed` | agent_id, busy(bool) | 主体开始 / 结束干活 |
+| `knowledge-changed` | agent_id | 某个主体的知识点框架变了（它自己改的，或者用户在聊天框里删、恢复、清空） |
 | `ais-changed` | — | AI 接入增删改 |
 | `servers-changed` | — | 服务器增删改、连接状态变了 |
 | `schedules-changed` | — | 定时任务变了 / 跑完了 |
@@ -96,7 +97,7 @@ py/wp/ui/shell.py          左边栏、上面一条、内容区；board.py 网�
 py/wp/ui/widgets/          每种方框一个模块，create(ctx) -> QWidget（ctx 见 widgets/__init__.py）
 py/wp/ui/settings/         设置页：page.py 的 build(k, tab) -> QWidget，各分页一个模块
 py/wp/agents/              AI 干活：runner（一轮对话的循环）、tools（文件 / 命令 / 团队 / 面板工具）、org、projects、scheduler、server_tools
-py/wp/connect/             连外面：net（代理、HTTP）、ai_client（OpenAI / Claude 接口）、presets、claude_code、tool_relay、acp、mcp
+py/wp/connect/             连外面：net（代理、HTTP）、ai_client（OpenAI / Claude 接口）、presets、claude_code、codex、tool_relay、acp、mcp
 py/wp/servers/             SSH（paramiko）：link、types
 py/wp/code/                代码查看：语言、高亮、配色、语法检查；py/wp/ui/code_view.py 是控件
 py/tests/                  不开窗口的自测（QT_QPA_PLATFORM=offscreen，数据放临时文件夹）
@@ -110,6 +111,8 @@ py/tests/                  不开窗口的自测（QT_QPA_PLATFORM=offscreen，�
 - `can_assign(k, boss, sub) -> bool`：boss 能不能给 sub 派活（直接下级）
 
 「AI 团队层级」可以缩放（0.3～2 倍，Ctrl+滚轮或上面的 －/比例/＋/适合），比例存在那个方框的 `OrgZoom`；方框的 X/Y 和 team_canvas 里各个方法收的点都是没缩放的画布坐标，测试见 tests/test_team_zoom.py。
+
+多选和全屏（2026-12-07，「AI 团队层级」和架构图都有）：在空白处按住拖出一个框，框到的方框都选中；Ctrl+点加选、减选；Ctrl+A 全选；Esc 取消（没东西可取消时 Esc 不接，交给外面）。按住多选里的一个拖动一起移动，能一步撤销（团队记成 focus 的 Before/After，架构图记 snapshot）；只点一下（不拖）就只选它。架构图多选后 Delete / 右键「删除选中的 N 个方框」一起删（问一次）。团队：`Surface.multi`（编号集合）、`band_start/band_to/band_end`；架构图：`st["Multi"]`、`ArchView.set_multi/delete_nodes/nodes_moved`、`ArchCanvas.band_*`。「全屏」（OrgFullScreen / ArchFullScreen）见 `wp/ui/fullscreen.py`：开一个挂在主窗口下的全屏窗口，用同一个 ctx 再做一个视图（同一份数据），整张图放进屏幕；Esc / F11 / 「退出全屏」关掉时原来的方框按数据重画、缩放回到原来的样子。测试：tests/test_multiselect.py。
 
 ### wp.agents.projects（AI 团队那一块实现）
 - `repair(k)`：读设置时清悬空编号（store.ensure 会调用）
@@ -147,6 +150,7 @@ py/tests/                  不开窗口的自测（QT_QPA_PLATFORM=offscreen，�
 ### wp.connect.claude_code / tool_relay / acp / mcp（外部智能体那一块实现）
 - `claude_code.locate(k, ai) -> path|None`、`where(k, ai) -> "own"|"standalone"|"vscode"|"custom"|None`、`run_turn(k, agent, ai, prompt, ctx, on_event) -> dict`、`login(k, ai)`、`install(k, report, cancel, proxy) -> dict`、`kill_all(k)`
 - `tool_relay.open_session(k, agent, ctx) -> dict`（给 Claude Code 的 MCP 设置里那一项）、`stop(k)`
+- `codex.locate(k, ai)`、`run_turn(k, agent, ai, prompt, ctx, on_event, from_agent=None)`、`test(k, ai) -> (ok, text)`、`login(k, ai)`、`models(k, ai)`、`kill_all(k)`：Protocol "codex"，官方 Codex 程序（`codex app-server`）+ ChatGPT 账号。Codex 只负责想：它自带的动手功能全部关掉（只读沙箱、从不批准），工具是工作台自己的那一套（客户端工具 item/tool/call，走 `tools.execute_full`，和普通 AI 一样把关）；每轮一个不存盘的新会话，放进工作台的聊天记录；设置文件夹是数据文件夹里的 `codex-home`（单独登录一次）。程序优先用 Codex 桌面版自带的 codex.exe（`codex.app_exe()` 问 Windows 包的安装位置；旧版本拿不到新模型）。新版 Codex 对列表里的模型用“代码模式”：模型写 JavaScript 在 codex-code-mode-host 里跑（没有 Node / 文件 / 网络），只能经 `tools.*` 调工作台的工具，所以 code_mode_host 不关；Codex 自己的子智能体用 `agents.enabled=false` 关掉。代码模式里工具结果被压成一段字，图片是单独一行 data:image/…，说明里交代模型用 image(...) 看。`model.is_codex(ai)`；`is_external` 不含它（权限界面和普通 AI 一样），runner 照样走 `_external`。
 - `acp.run_turn(...)`、`acp.dispose_all(k)`
 - `mcp.tools_for(k, agent) -> list[tool]`、`mcp.call(k, server_id, name, args, cancel=None) -> str`、`mcp.connect(k, server)`、`mcp.dispose_all(k)`
 
@@ -201,7 +205,7 @@ Arch = {
 - 用户自己画：加方框、拖、连线、写说明、挂资料。也可以“从代码生成”：选一个项目文件夹，读出模块（按文件夹或按文件）和它们之间的引用，画成方框和带 Count 的连线；
   再扫一次只更新 `Auto` 的方框和连线，用户的笔记、资料、位置、手画的都不动；代码里没了的自动方框先标出来问用户删不删。
 - 只扫用户选的那个文件夹；跳过 `.git`、`node_modules`、`bin`、`obj`、`dist`、`__pycache__`、虚拟环境、数据文件夹。
-- AI：打开了“修改面板的权限”（PanelAccess）的主体能用 `arch_read` 看图和资料；改图、挂资料（`arch_change`）每次都弹框问用户、改之前 `store.backup_panel`。
+- AI：打开了“修改面板的权限”（PanelAccess）的主体能用 `arch_read` 看图和资料；改图、挂资料（`arch_change`）从 2026-12-06 起直接生效、不弹框（有这个工具就是用户给了权限；只有挂程序、脚本文件还先问）：`panel_tools_arch._direct` 每一轮第一次改之前 `store.backup_panel` 一次，并把改之前的图放在 `k.runtime["arch_ai_undo"][图的编号]`，画布（`ArchView.ai_undo`）上的「撤销：「某某」刚才改的图」一次撤回这一轮的改动（中间用户自己改过就不给撤）。
 - 事件：`arch-changed`（widget_id）——图被改了（AI 经用户同意、或别的方框），正显示着它的画布重画。
 - 代码：`wp/ui/widgets/arch.py`（方框：工具栏 + 画布 + 侧栏）、`arch_canvas.py`、`arch_panel.py`、`arch_scan.py`（不含 Qt：取数据 `arch_of`、搜索 `search`、分层排列 `layered_positions`、扫描 `scan`、合并 `merge`、后台扫描 `start` / `job` / `take`）；AI 工具 `wp/agents/panel_tools_arch.py`。
 - 运行时状态：`k.runtime["arch_ui"][widget_id]`（选中、缩放、滚动位置、搜索、侧栏、撤销、“代码里没了”的标记），`k.runtime["arch_scans"]`（正在跑的扫描）。
@@ -214,6 +218,15 @@ Arch = {
 - 第一次看有项目文件夹、图还空着的项目：自动用项目文件夹生成一次（记 AutoScanned）；之后用上面的「用项目文件夹生成」（ProjectArchScan）更新。「AI 团队」里换团队（team-show）、项目增删改名（projects-changed）跟着变；项目删了，图先留在数据里。
 - 栏目右边是一个“只能选这个项目的 AI”的聊天方框（Chat + `ProjectOnly: true`，`templates.project_chat`）：主体只列出同一栏目里项目架构图正在显示的项目的成员；架构图换项目时发 `project-arch-shown`（栏目编号, 项目编号），聊天跟着换，每个项目上次选的主体记在 `ProjectAgents`；「和它聊天」不会跳进这种方框。旧的「栏目架构图」由 `store.upgrade`（ProjectArchChatAdded）把架构图缩到 16 格、右边补上它。只放着空的普通架构图的栏目会被去掉（SingleArchSection）。
 - `store.upgrade` 给每份设置补一次「栏目架构图」栏目（ProjectArchSectionAdded）。AI 的 arch_read / arch_change 多一个 project 参数；widget 也认栏目名（那个栏目里只有一张架构图时）。测试：tests/test_project_arch.py。
+- 系统提示里自动带上它所在项目（和它从外面接管的项目）的图：`panel_tools_arch.project_brief`（方框、说明、挂的资料——笔记截前 200 字、文件路径（在它工作目录里的标出来）、网址——和连线；超过 `PROJECT_CHARS` 先去掉资料，再多就截断）。只读、不补字段（在引擎线程上读）。`runner.system_prompt` / `context_for`、`claude_code.role_text` 都带；测试在 tests/test_knowledge.py（mock_server 的 ARCH-ECHO）。
+
+## 知识点框架（2026-12-06 加的，C# 版没有）
+
+- 每个主体一份自己的知识点树，存在主体身上：`Knowledge`（`[{"Id","Title","Text","Time","Children":[...]}]`）、`KnowledgeTime`、`KnowledgeUndo`（`{"Nodes","What","Time"}`，大改前留的一份底）。清空会话不动它们。
+- 权限和「项目架构图」一样直接给：`tools.definitions` 里每个主体都有 `knowledge_read` / `knowledge_change`（add / update / remove / move / organize），不用开 PanelAccess，也不弹确认框（改的只是它自己的笔记，工具里没有“看、改别人的”参数）；照样记 audit.log。读写都经 `tools.on_ui` 在界面线程上做。代码：`wp/agents/knowledge.py`。
+- 系统提示（`runner.system_prompt`、`context_for`、`claude_code.role_text`）里带着现在的框架（`knowledge.brief`：超过 `PROMPT_CHARS` 只列标题），所以它每一轮都“记得”。Claude Code 经工作台自带的通道拿到这两个工具，Codex 拿到的是 dynamicTools；ACP 智能体用不了。
+- 规范（像 skill 一样约束它，2026-12-06）：节点上的 `Rule`（用户定的）/ `Suggested`（它用 `suggest_rule` 提议的，等用户确认）。`knowledge.rules_brief` 放在系统提示最前面（紧跟“你是谁”：`runner.system_prompt` / `context_for`、`claude_code.role_text`；ACP 智能体每一句都带，见 `acp._rules`），要求动手前对照、做完自查，上级交代的和规范冲突时照规范做。规范连同下面的条目 AI 改不了、删不了、加不了、挪不走（`lock_of`），organize 必须原样保留（写一行“- 📌 标题”就行，`_sig` 比较）；只有 `user_set_rule` / `user_add_rule` / `user_edit`（知识点栏的右键菜单、「📌 写规范」AddRuleBtn）能定、能改。
+- 聊天框：「📚 知识点」（KnowledgeBtn，开没开记在方框的 `ShowKnowledge`）拉开右边的 `chat_knowledge.KnowledgePanel`：编号和它看到的一样的树、选中看要点、右键复制 / 删掉、“⋯”里复制整个框架 / 恢复到上次大改之前 / 清空；「让它总结整理」（OrganizeBtn）发 `ORGANIZE_PROMPT` 给它。测试：tests/test_knowledge.py（mock_server 的 CMD-KNOW / KNOW-ECHO）。
 
 ## 会话里的附件（2026-12-04 加的，C# 版没有）
 
@@ -225,6 +238,6 @@ Arch = {
 ## 自测
 
 - 每一块在 `py/tests/test_<块>.py` 写不开窗口的自测：`os.environ["QT_QPA_PLATFORM"]="offscreen"`、`WORKPANEL_PY_DATA` 指到临时文件夹、`k.runtime["auto_answer"]` 代替用户点按钮。
-- 模拟的服务都在源代码最外层的 `tools/`：`mock_server.py`（OpenAI / Claude 接口）、`mock_claude.py`（假的 Claude Code）、`mock_sshd.py`（假的 SSH 服务器）、`mock_acp.py`、`mock_mcp.py`、`mock_proxy.py`。
+- 模拟的服务都在源代码最外层的 `tools/`：`mock_server.py`（OpenAI / Claude 接口，还有 Codex 用的 /v1/responses）、`mock_claude.py`（假的 Claude Code）、`mock_sshd.py`（假的 SSH 服务器）、`mock_acp.py`、`mock_mcp.py`、`mock_proxy.py`。
 - 绝不：连真的服务器、用真的 AI 密钥、碰 `dist`、`py-data`、用户的其他文件夹；不下载任何东西（PySide6、paramiko、requests、PySocks、cryptography 都已经装好）。
 - 运行：`python py/tests/test_xxx.py`（界面库在 `%USERPROFILE%\.workpanel\py-packages`，测试脚本自己把它加进 sys.path，见 tests/test_live_reload.py）。

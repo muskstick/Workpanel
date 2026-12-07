@@ -98,32 +98,16 @@ class DetailView(QtWidgets.QWidget):
         self.team_summary = ui.note("", "TeamSummary")
         lay.addWidget(self.team_summary)
 
+        # ═════════ 它的权限：每一类各管各的 ═════════
         lay.addWidget(ui.line())
-        lay.addWidget(ui.heading("会话查看权限"))
-        self.view_summary = ui.note("", "ViewSummary")
-        lay.addWidget(self.view_summary)
-        lay.addWidget(ui.label("额外允许它查看（默认都不允许；只列同一个大项目里的，大项目之间互相隔离）", kind="field"))
-        self.grant_list = QtWidgets.QWidget()
-        self.grant_list.setObjectName("GrantList")
-        QtWidgets.QVBoxLayout(self.grant_list).setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.grant_list)
+        lay.addWidget(ui.heading("它的权限"))
+        lay.addWidget(ui.note("下面每一类各管各的、互不影响：本机的权限不管服务器，服务器的权限不管本机；会话查看、交流只管它和别的主体之间。"
+                              "新主体一开始全都不允许（只有上下级之间默认能直接沟通）。", "PermIntro"))
 
-        lay.addWidget(ui.line())
-        lay.addWidget(ui.heading("找同事商量"))
-        lay.addWidget(ui.note("勾上的主体，它可以不经过上级、直接把话发给对方并拿回回复。对方用自己的权限做事，改文件、运行命令照样按对方的设置问你。"
-                              "只管这一个方向：要两个主体互相找，两边都要勾。", "TalkNote"))
-        lay.addWidget(ui.label("允许它直接找（默认都不允许；只列同一个大项目里的）", kind="field"))
-        self.talk_list = QtWidgets.QWidget()
-        self.talk_list.setObjectName("TalkList")
-        QtWidgets.QVBoxLayout(self.talk_list).setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.talk_list)
-
-        lay.addWidget(ui.line())
-        lay.addWidget(ui.heading("操作文件与代码的权限"))
-        lay.addWidget(ui.label("级别", kind="field"))
-        self.code_box = ui.combo("CodeBox")
-        self.code_box.addItems(CODE_CHOICES)
-        lay.addWidget(self.code_box)
+        # 1. 本机（这台电脑）
+        lay.addWidget(ui.heading("🖥 本机（这台电脑）：修改项目文件、运行命令"))
+        lay.addWidget(ui.note("只管这台电脑上的文件和命令，和下面的服务器无关。先选工作目录：没有工作目录，文件和命令的工具一样都不会给它。",
+                              "LocalNote"))
         self.dir_label = ui.label("工作目录（它只能碰这个文件夹里的东西）", "DirLabel", kind="field")
         lay.addWidget(self.dir_label)
         row = QtWidgets.QHBoxLayout()
@@ -134,6 +118,14 @@ class DetailView(QtWidgets.QWidget):
         row.addWidget(self.dir_box, 1)
         row.addWidget(browse)
         lay.addLayout(row)
+        # 本机权限没配好（开了权限却没选工作目录、文件夹不在了、工作目录是整个盘）：见 access.setup_warning
+        self.dir_warn = ui.note("", "DirWarn", theme.DANGER)
+        self.dir_warn.hide()
+        lay.addWidget(self.dir_warn)
+        lay.addWidget(ui.label("文件：能做到哪一步", kind="field"))
+        self.code_box = ui.combo("CodeBox")
+        self.code_box.addItems(CODE_CHOICES)
+        lay.addWidget(self.code_box)
         holder, self.cmd_box = ui.check("允许它请求运行命令（每条都要我确认）", "CmdBox")
         lay.addWidget(holder)
         holder, self.full_local_box = ui.check("完全放开本机：在这台电脑上改文件、运行命令都直接做，不再问我", "FullLocalBox", theme.DANGER)
@@ -146,9 +138,11 @@ class DetailView(QtWidgets.QWidget):
         self.code_summary = ui.note("", "CodeSummary")
         lay.addWidget(self.code_summary)
 
+        # 2. 服务器（远程）
         lay.addWidget(ui.line())
-        lay.addWidget(ui.heading("可以使用的服务器"))
-        lay.addWidget(ui.note("默认一台都不能用。给它分配哪几台、每台能做到哪一步，在这里选。服务器在「设置 → 服务器」里添加。"))
+        lay.addWidget(ui.heading("🌐 服务器（远程）：在服务器上看文件、改文件、运行命令"))
+        lay.addWidget(ui.note("只管下面这些服务器，和本机的权限互不影响：本机「完全放开」不会放开服务器，服务器的权限也不会让它碰这台电脑。"
+                              "默认一台都不能用，每台能做到哪一步分别选。服务器在「设置 → 服务器」里添加。", "ServerNote"))
         self.server_list = QtWidgets.QWidget()
         self.server_list.setObjectName("ServerGrantList")
         QtWidgets.QVBoxLayout(self.server_list).setContentsMargins(0, 0, 0, 0)
@@ -156,15 +150,48 @@ class DetailView(QtWidgets.QWidget):
         self.server_summary = ui.note("", "ServerGrantSummary")
         lay.addWidget(self.server_summary)
 
+        # 3. 会话查看
         lay.addWidget(ui.line())
-        lay.addWidget(ui.heading("修改面板的权限"))
-        holder, self.panel_box = ui.check("允许它查看和修改面板上的内容（每次修改都先问我）", "PanelBox")
+        lay.addWidget(ui.heading("👁 会话查看：能看谁的聊天记录"))
+        self.view_summary = ui.note("", "ViewSummary")
+        lay.addWidget(self.view_summary)
+        lay.addWidget(ui.label("额外允许它查看（默认都不允许；只列同一个大项目里的，大项目之间互相隔离）", kind="field"))
+        self.grant_list = QtWidgets.QWidget()
+        self.grant_list.setObjectName("GrantList")
+        QtWidgets.QVBoxLayout(self.grant_list).setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.grant_list)
+
+        # 4. 交流
+        lay.addWidget(ui.line())
+        lay.addWidget(ui.heading("💬 交流：能直接找谁说话"))
+        self.talk_default = ui.note("", "TalkDefault")          # 上下级默认就能沟通：列出是谁（见 team_detail_fields）
+        lay.addWidget(self.talk_default)
+        lay.addWidget(ui.note("下面勾上的同事，它也可以不经过上级、直接把话发给对方并拿回回复。对方用自己的权限做事，改文件、运行命令照样按对方的设置问你。"
+                              "只管这一个方向：要两个主体互相找，两边都要勾。", "TalkNote"))
+        lay.addWidget(ui.label("另外允许它直接找的同事（默认都不允许；只列同一个大项目里的）", kind="field"))
+        self.talk_list = QtWidgets.QWidget()
+        self.talk_list.setObjectName("TalkList")
+        QtWidgets.QVBoxLayout(self.talk_list).setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.talk_list)
+
+        # 5. 面板
+        lay.addWidget(ui.line())
+        lay.addWidget(ui.heading("🧩 面板：栏目里的便签、待办、布局等"))
+        holder, self.panel_box = ui.check("允许它查看和修改面板上的内容（每次修改都先问我，架构图除外）", "PanelBox")
         lay.addWidget(holder)
+        lay.addWidget(ui.note("「项目架构图」不需要这个权限：在项目里的主体都能看、改自己大项目里各个项目的架构图，改动直接生效、不再每次问你"
+                              "（挂程序、脚本文件除外；画布上能一次撤销它这一轮的改动）；"
+                              "它所在项目的图（方框、连线、挂的资料）每一轮都会自动带给它。", "ArchNote"))
+        lay.addWidget(ui.note("「知识点框架」也不需要开权限：每个主体都能自己总结、整理自己的知识点（在聊天框右上角点「知识点」就能看），"
+                              "改的只是它自己的笔记，不会每次问你；大改之前会留一份底，随时可以恢复。"
+                              "你还可以把知识点定为📌规范（或者自己写一条）：规范每一轮都放在它的提示最前面，它必须照做、自己改不了，"
+                              "它只能提议，你点头才生效。", "KnowledgeNote"))
         self.panel_summary = ui.note("", "PanelSummary")
         lay.addWidget(self.panel_summary)
 
+        # 6. 外部服务
         lay.addWidget(ui.line())
-        lay.addWidget(ui.heading("可以使用的外部服务（MCP）"))
+        lay.addWidget(ui.heading("🔌 外部服务（MCP）"))
         lay.addWidget(ui.note("默认一个都不允许。勾上后，它就能使用该服务提供的工具。服务在「设置 → MCP 服务」里添加。"))
         self.mcp_list = QtWidgets.QWidget()
         self.mcp_list.setObjectName("McpList")

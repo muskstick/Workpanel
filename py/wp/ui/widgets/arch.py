@@ -25,7 +25,8 @@ from wp.ui import dialogs, theme
 from wp.ui.widgets import arch_canvas, arch_panel, arch_scan
 
 HELP = ("双击空白处加方框；按住方框拖动；从方框右边的蓝色小圆点（或按住 Shift）拖到另一个方框上就连上线；"
-        "右键方框、连线有更多操作；选中后按 Delete 删除。Ctrl+滚轮缩放，按住滚轮拖动移动画面。")
+        "右键方框、连线有更多操作；选中后按 Delete 删除。在空白处按住拖出一个框可以多选（Ctrl+点加选、Ctrl+A 全选），"
+        "选中的一起拖、一起删。Ctrl+滚轮缩放，按住滚轮拖动移动画面；「全屏」铺满整个屏幕。")
 SCAN_QUESTION = ("怎么分方框？\n\n按文件夹：每个放了源代码的文件夹一个方框，文件夹之间的引用合成一条线（项目大的推荐）。\n"
                  "按文件：每个源文件一个方框。\n\n只读你选的这个文件夹里面的代码（跳过 .git、node_modules、bin、obj、dist、虚拟环境、数据文件夹等），"
                  "什么都不会改。")
@@ -35,7 +36,7 @@ def state(k, widget_id) -> dict:
     """这个方框的界面状态（不存盘，改了代码重新载入也留着）。"""
     st = k.runtime.setdefault("arch_ui", {}).setdefault(widget_id, {})
     for key, default in (("Sel", None), ("Item", ""), ("Zoom", None), ("Center", None), ("Panel", True), ("Search", ""),
-                         ("Missing", []), ("Undo", None), ("Rev", 0), ("Tip", "")):
+                         ("Missing", []), ("Undo", None), ("Rev", 0), ("Tip", ""), ("Multi", [])):
         st.setdefault(key, default)
     return st
 
@@ -94,6 +95,10 @@ class ArchView(QtWidgets.QWidget):
         self.panel_btn = _tool("资料", "ArchTogglePanel", "显示 / 收起右边的面板")
         self.panel_btn.setCheckable(True)
         bar.addWidget(self.panel_btn)
+        self.full_btn = _tool("全屏", "ArchFullScreen", "铺满整个屏幕来看、来改（Esc 或 F11 退出）")
+        bar.addWidget(self.full_btn)
+        self.full_window = None         # 这个视图就在全屏窗口里时，是那个窗口（按钮变成“退出全屏”）
+        self.full_title = ""            # 全屏窗口的标题（项目架构图那边会填上项目名）
         lay.addLayout(bar)
 
         self.split = QtWidgets.QSplitter(QtCore.Qt.Orientation.Horizontal)
@@ -137,6 +142,7 @@ class ArchView(QtWidgets.QWidget):
         self.zoom_out_btn.clicked.connect(lambda: self.canvas.set_zoom(self.canvas.zoom() / 1.25))
         self.zoom_in_btn.clicked.connect(lambda: self.canvas.set_zoom(self.canvas.zoom() * 1.25))
         self.fit_btn.clicked.connect(self.canvas.fit_all)
+        self.full_btn.clicked.connect(self.toggle_fullscreen)
         self.search.textChanged.connect(self.search_changed)
         self.panel_btn.toggled.connect(self.show_panel)
         self.cancel_btn.clicked.connect(lambda: arch_scan.cancel(self.k, self.wid))
@@ -163,6 +169,8 @@ class ArchView(QtWidgets.QWidget):
             self.st["Sel"] = None
         self.panel.show_selection()
         self.set_tip(self.st.get("Tip") or "")
+        self.refresh_undo()
+        self.ai_undo()              # 没开着这张图时 AI 改了它：打开时照样能撤销
         self.refresh_undo()
         self.refresh_toolbar()
         if arch_scan.job(self.k, self.wid) is not None:
@@ -197,12 +205,37 @@ class ArchView(QtWidgets.QWidget):
             return None
         return sel[0], sel[1]
 
+    def multi(self):
+        """多选的方框（按住鼠标拖出一个框、Ctrl+点、Ctrl+A）：还在图上的那些编号。少于两个就不算多选。"""
+        ids = [x for x in self.st.get("Multi") or [] if self.node(x) is not None]
+        return ids if len(ids) >= 2 else []
+
     def is_selected(self, kind, id_):
         sel = self.st.get("Sel")
+        if kind == "node" and id_ in (self.st.get("Multi") or []):
+            return True
         return bool(sel) and sel[0] == kind and sel[1] == id_
 
+    def set_multi(self, ids, live=False):
+        """选中好几个方框。只剩一个就是普通的选中，一个都没有就是都不选。live：拖框的途中（只重画，不换右边、不改说明）。"""
+        ids = [x for i, x in enumerate(ids) if self.node(x) is not None and x not in ids[:i]]
+        if len(ids) < 2 and not live:
+            return self.select("node", ids[0]) if ids else self.select(None)
+        self.st["Multi"] = ids
+        self.st["Sel"] = None
+        self.canvas.restyle()
+        if live:
+            return
+        self.panel.show_selection()
+        self.set_tip(f"选中了 {len(ids)} 个方框：按住其中一个拖动，一起移动；按 Delete 一起删除；"
+                     "按住 Ctrl 点方框可以加选、减选；按 Esc 或点空白处取消。")
+
+    def select_all(self):
+        self.set_multi([n["Id"] for n in self.arch["Nodes"]])
+
     def select(self, kind, id_=None, center=False, item=""):
-        """选中一个方框（"node"）或一条连线（"link"）；kind 为 None 表示都不选（右边显示资料库）。"""
+        """选中一个方框（"node"）或一条连线（"link"）；kind 为 None 表示都不选（右边显示资料库）。多选跟着取消。"""
+        self.st["Multi"] = []
         self.st["Sel"] = [kind, id_] if kind and id_ else None
         self.st["Item"] = item or ""
         self.canvas.restyle()
@@ -236,6 +269,22 @@ class ArchView(QtWidgets.QWidget):
         """刚做完一步可以撤销的改动（自动排列、删除、从代码生成）。"""
         self.st["Rev"] = int(self.st.get("Rev") or 0) + 1
         self.st["Undo"] = {"What": what, "Data": snap, "Rev": self.st["Rev"]}
+        self.refresh_undo()
+
+    def ai_undo(self, advanced=False):
+        """
+        AI 不用问就改了这张图（panel_tools_arch._direct 把改之前的样子放在 k.runtime["arch_ai_undo"]）：
+        「撤销」就是把它这一轮对这张图的改动一次撤回。中间用户自己又改过（Rev 对不上）就不给撤了。
+        advanced：刚刚因为它的改动 touch 过一次（Rev 多了 1）。
+        """
+        pending = (self.k.runtime.get("arch_ai_undo") or {}).get(self.wid)
+        if not pending:
+            return
+        rev = int(self.st.get("Rev") or 0)
+        if pending.get("Rev") != (rev - 1 if advanced else rev):
+            return
+        pending["Rev"] = rev
+        self.st["Undo"] = {"What": pending.get("What") or "AI 刚才改的图", "Data": pending["Data"], "Rev": rev}
         self.refresh_undo()
 
     def refresh_undo(self):
@@ -298,6 +347,7 @@ class ArchView(QtWidgets.QWidget):
         ids = {n["Id"] for n in self.arch["Nodes"]}
         self.st["Missing"] = [x for x in self.st.get("Missing") or [] if x in ids]
         self.touch()
+        self.ai_undo(advanced=True)
         if self.selection() is None:
             self.st["Sel"] = None
         self._structure_changed(save_now=False)
@@ -434,11 +484,83 @@ class ArchView(QtWidgets.QWidget):
         return True
 
     def delete_selection(self):
+        many = self.multi()
+        if many:
+            return self.delete_nodes(many)
         sel = self.selection()
         if sel is None:
-            self.set_tip("先点一下要删除的方框或连线，再按 Delete。")
+            self.set_tip("先点一下要删除的方框或连线（按住鼠标拖出一个框可以选好几个），再按 Delete。")
             return False
         return self.delete_node(sel[1]) if sel[0] == "node" else self.delete_link(sel[1])
+
+    def delete_nodes(self, ids, ask=True):
+        """一起删掉好几个方框（问一次，一步撤销）。"""
+        nodes = [n for n in (self.node(x) for x in ids) if n is not None]
+        if not nodes:
+            return False
+        if len(nodes) == 1:
+            return self.delete_node(nodes[0]["Id"], ask)
+        gone = {n["Id"] for n in nodes}
+        links = [l for l in self.arch["Links"] if l["From"] in gone or l["To"] in gone]
+        items = sum(len(n.get("Items") or []) for n in nodes)
+        names = "、".join(f"「{n.get('Title') or '（没有名称）'}」" for n in nodes[:5]) + ("等" if len(nodes) > 5 else "")
+        text = f"删除选中的 {len(nodes)} 个方框（{names}）吗？"
+        if links:
+            text += f"\n\n连到它们的 {len(links)} 条连线会一起删除。"
+        if items:
+            text += f"\n挂在它们上面的 {items} 份资料也会一起删除（只是记录，文件本身不会删）。"
+        if ask and not dialogs.confirm(self.k, "删除方框", text, ok="删除", danger=True):
+            return False
+        snap = self.snapshot()
+        for n in nodes:
+            arch_scan.remove_node(self.arch, n["Id"])
+        self.st["Missing"] = [x for x in self.st.get("Missing") or [] if x not in gone]
+        self.st["Multi"] = []
+        if self.selection() is None:
+            self.st["Sel"] = None
+        self.record(f"删除 {len(nodes)} 个方框", snap)
+        self._structure_changed()
+        self.set_tip(f"已删除 {len(nodes)} 个方框。点下面的「撤销」可以找回来。")
+        return True
+
+    def nodes_moved(self, ids, snap):
+        """一起拖动了好几个方框：能一步撤销。"""
+        self.record(f"移动 {len(ids)} 个方框", snap)
+        store.save_soon(self.k)
+
+    # ───────────────────────── 全屏 ─────────────────────────
+
+    def toggle_fullscreen(self):
+        """铺满整个屏幕（见 wp.ui.fullscreen）；已经在全屏窗口里就是退出。"""
+        if self.full_window is not None:
+            self.full_window.close()
+            return None
+        from wp.ui import fullscreen
+        zoom = (self.st.get("Zoom"), self.arch.get("Zoom"))
+        title = self.full_title or self.widget.get("Title") or "架构图"
+
+        def make():
+            view = ArchView(self.ctx)
+            view.full_title = title
+            return view
+
+        def back():
+            self.st["Zoom"], self.arch["Zoom"] = zoom       # 全屏里缩放过：方框里还是原来的大小
+            self.reload_from_data()
+        win = fullscreen.show(self.k, self, title, make, back)
+        win.view.full_window = win
+        win.view.full_btn.hide()        # 全屏窗口上面自己有「退出全屏」
+        win.view.canvas.setFocus()
+        QtCore.QTimer.singleShot(0, win.view.canvas.fit_all)        # 整张图放进屏幕（窗口摆好以后）
+        return win
+
+    def reload_from_data(self):
+        """数据在别处（全屏窗口）改过了：按数据整个重画，选中、撤销都接着用。"""
+        self.arch = arch_scan.arch_of(self.widget)
+        self.canvas.rebuild()
+        self.panel.show_selection()
+        self.refresh_undo()
+        self.refresh_toolbar()
 
     # ───────────────────────── 排列、缩放、搜索、面板 ─────────────────────────
 

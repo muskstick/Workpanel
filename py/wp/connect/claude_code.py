@@ -451,13 +451,17 @@ def role_text(k, agent, tools, cwd):
     boss = _call_optional("org", "parent", k, agent, default=None)
     if boss:
         lines.append(f"你的上级是「{boss.get('Name')}」，它或用户都可能给你布置任务。")
+    rules = _call_optional("knowledge", "rules_brief", k, agent, prefix) or ""      # 用户定的规范：放在最前面
+    if rules.strip():
+        lines.append(rules.strip())
     team = _call_optional("runner", "team_note", k, agent, prefix) or ""
     if team.strip():
         lines.append(team.rstrip())
     servers = _call_optional("server_tools", "brief", k, agent, prefix) or ""
     panel = _call_optional("panel_tools", "brief", k, agent, prefix) or ""
+    know = _call_optional("knowledge", "brief", k, agent, prefix) or ""         # 它自己的知识点框架（工具经自带通道给它）
     if not tools:
-        lines.append("在这里你只能对话，不能读写文件或运行命令。" if not (servers + panel).strip()
+        lines.append("在这里你只能对话，不能读写文件或运行命令。" if not (servers + panel + know).strip()
                      else "在这里你不能读写用户电脑上的文件，也不能在用户电脑上运行命令。")
         if fence.work_dir_of(agent) is None and (fence.files_level(agent) >= 1 or fence.commands(agent)):
             # 权限开了、工作目录没选：说清楚缺的是哪一样，免得它（和用户）以为是权限没生效
@@ -480,6 +484,11 @@ def role_text(k, agent, tools, cwd):
         lines.append(servers.strip())
     if panel.strip():
         lines.append(panel.strip())
+    arch = _call_optional("panel_tools_arch", "project_brief", k, agent, prefix) or ""     # 它所在项目的架构图和挂的资料
+    if arch.strip():
+        lines.append(arch.strip())
+    if know.strip():
+        lines.append(know.strip())
     lines.append("请用用户使用的语言回答。")
     return "\n".join(lines)
 

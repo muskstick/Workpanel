@@ -106,6 +106,182 @@ def plain_reply(prompt):
     return "收到（%d 字）：%s" % (len(prompt), prompt[:40].replace("\n", " "))
 
 
+def image_count(message):
+    """How many pictures one message carries: OpenAI image_url parts, Claude image blocks, and images inside tool results."""
+    content = message.get("content") if isinstance(message, dict) else None
+    n = 0
+    for b in content if isinstance(content, list) else []:
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") in ("image", "image_url", "input_image"):
+            n += 1
+        elif b.get("type") == "tool_result" and isinstance(b.get("content"), list):
+            n += sum(1 for x in b["content"] if isinstance(x, dict) and x.get("type") == "image")
+    return n
+
+
+KNOW_OUTLINE = ("- 打包发布\n  用 PyInstaller 打成单文件\n  - 常见坑\n    路径要用 sys._MEIPASS\n"
+                "- 用户的偏好\n  - 回答用中文\n")
+
+
+def knowledge_plan(text):
+    """CMD-KNOW:<json args> -> knowledge_change; CMD-KNOW-READ[:<node>] -> knowledge_read;
+    the panel's "summarize and organize" request -> organize with KNOW_OUTLINE."""
+    if "CMD-KNOW:" in text:
+        raw = text.split("CMD-KNOW:", 1)[1].strip()
+        try:
+            return ("tool", "knowledge_change", json.loads(raw))
+        except ValueError:
+            return ("tool", "knowledge_change", None)
+    if "CMD-KNOW-READ" in text:
+        node = text.split("CMD-KNOW-READ", 1)[1].lstrip(":").strip()
+        return ("tool", "knowledge_read", {"node": node} if node else {})
+    if "总结进你的知识点框架" in text:      # 总结进你的知识点框架
+        return ("tool", "knowledge_change", {"action": "organize", "outline": KNOW_OUTLINE})
+    return None
+
+
+def knowledge_seen(body, marker=None):
+    """The knowledge part (or the part from `marker` on) of the system prompt (OpenAI: first system message; Claude: "system"), or NONE."""
+    system = body.get("system")
+    if system is None:
+        first = (body.get("messages") or [{}])[0]
+        system = first.get("content") if first.get("role") in ("system", "developer") else ""
+    if isinstance(system, list):
+        system = "".join(b.get("text", "") for b in system if isinstance(b, dict))
+    system = system or ""
+    if marker:
+        at = system.find(marker)
+        return "NONE" if at < 0 else system[max(0, at - 12):at + 400].replace("\n", " | ")
+    at = system.find("你现在的知识点框架")       # 你现在的知识点框架
+    if at < 0:
+        return "EMPTY" if "知识点框架现在还是空的" in system else "NONE"
+    return system[at:at + 300].replace("\n", " | ")
+
+
+def text_of(message):
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+
+
+def responses_to_chat(body):
+    """A Responses API request (what Codex sends) -> the OpenAI chat shape the rest of this file understands.
+    Pictures that come back in a tool output follow it as a user message with the app's mark (as ai_client does),
+    so the "IMG-COUNT" answers work the same."""
+    msgs = []
+    for it in body.get("input") or []:
+        if not isinstance(it, dict):
+            continue
+        kind = it.get("type")
+        if kind == "message":
+            role = it.get("role")
+            if role in ("developer", "system"):
+                continue
+            parts = []
+            for c in it.get("content") or []:
+                if c.get("type") in ("input_text", "output_text"):
+                    parts.append({"type": "text", "text": c.get("text", "")})
+                elif c.get("type") == "input_image":
+                    parts.append({"type": "image_url", "image_url": {"url": c.get("image_url", "")}})
+            if role == "assistant":
+                msgs.append({"role": "assistant", "content": "".join(p.get("text", "") for p in parts)})
+            elif any(p["type"] == "image_url" for p in parts):
+                msgs.append({"role": "user", "content": parts})
+            else:
+                msgs.append({"role": "user", "content": "\n".join(p["text"] for p in parts)})
+        elif kind in ("function_call", "custom_tool_call"):
+            msgs.append({"role": "assistant", "content": None, "tool_calls": [{"id": it.get("call_id"), "type": "function", "function": {
+                "name": it.get("name"), "arguments": it.get("arguments") if kind == "function_call" else json.dumps({"input": it.get("input")})}}]})
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            out = it.get("output")
+            if isinstance(out, list):
+                text = "\n".join(x.get("text", "") for x in out if isinstance(x, dict) and x.get("type") in ("input_text", "output_text"))
+                pics = [{"type": "image_url", "image_url": {"url": x.get("image_url")}} for x in out
+                        if isinstance(x, dict) and x.get("type") == "input_image"]
+            else:
+                text, pics = str(out if out is not None else ""), []
+            msgs.append({"role": "tool", "tool_call_id": it.get("call_id"), "content": text})
+            if pics:
+                msgs.append({"role": "user", "content": [{"type": "text", "text": "【上面的工具结果里附的图片】"}] + pics})
+    tools = [{"type": "function", "function": {"name": t.get("name")}} for t in body.get("tools") or [] if isinstance(t, dict) and t.get("name")]
+    # Newer Codex ("code mode"): no tools field; an "additional_tools" item declares an `exec` tool that runs JavaScript,
+    # and the real tools are only reachable from inside that script as tools.<name>(...)
+    code_mode = False
+    for it in body.get("input") or []:
+        if isinstance(it, dict) and it.get("type") == "additional_tools":
+            for ns in it.get("tools") or []:
+                if any(t.get("name") == "exec" for t in ns.get("tools") or []):
+                    code_mode = True
+    if code_mode:
+        tools = [{"type": "function", "function": {"name": "exec"}}]
+    return {"model": body.get("model"), "messages": msgs, "tools": tools, "stream": True, "code_mode": code_mode}
+
+
+# A script for code mode: call the tool(s) and hand back what they returned, text and pictures alike.
+CODE_MODE_EMIT = """const emit = (c) => {
+  if (c === null || c === undefined) return;
+  if (typeof c === "string") {
+    // a well-behaved model: picture lines (data:image/...) go to image(), the rest is text
+    for (const line of c.split(String.fromCharCode(10))) { if (line.startsWith("data:image/")) image(line); else if (line.trim()) text(line); }
+    return;
+  }
+  const t = c.type;
+  if (t === "text" || t === "inputText" || t === "input_text") { text(c.text); return; }
+  if (t === "image") { image(c); return; }
+  if (t === "inputImage" || t === "input_image") { image(c.imageUrl || c.image_url); return; }
+  text(JSON.stringify(c));
+};
+const show = (r) => {
+  if (Array.isArray(r)) r.forEach(emit);
+  else if (r && Array.isArray(r.content)) r.content.forEach(emit);
+  else if (r && Array.isArray(r.contentItems)) r.contentItems.forEach(emit);
+  else emit(r);
+};
+"""
+
+
+def code_mode_script(calls):
+    body = "\n".join("show(await tools.%s(%s));" % (name, json.dumps(args if args is not None else {}, ensure_ascii=False))
+                     for name, args in calls)
+    return CODE_MODE_EMIT + body + "\n"
+
+
+def image_plan(text):
+    """Pictures between agents (py\tests\test_images.py). Paths have no spaces.
+      IMG-SEND <agent> <path[,path]> <task>   hand a task down with pictures from the sender's work dir
+      IMG-BACK <agent> <path> <problems>      send a report back with a picture
+      IMG-ASK <agent> <path> <message>        ask a colleague, with a picture
+      IMG-READ <path>                         read a file (an image)
+      IMG-SEE                                 (a subordinate / colleague) answer how many pictures came with the message
+      IMG-REPLY:<path[,path]>                 (a subordinate) report back with ![..](path) pictures in the text"""
+    import re
+    m = re.search(r"IMG-SEND (\S+) (\S+) (.+)", text)
+    if m:
+        return ("tool", "delegate_task", {"agent": m.group(1), "task": m.group(3).strip(), "images": m.group(2).split(",")})
+    m = re.search(r"IMG-BACK (\S+) (\S+) (.+)", text)
+    if m:
+        return ("tool", "send_back", {"agent": m.group(1), "problems": m.group(3).strip(), "images": [m.group(2)]})
+    m = re.search(r"IMG-ASK (\S+) (\S+) (.+)", text)
+    if m:
+        return ("tool", "ask_peer", {"agent": m.group(1), "message": m.group(3).strip(), "images": [m.group(2)]})
+    m = re.search(r"IMG-READ (\S+)", text)
+    if m:
+        return ("tool", "read_file", {"path": m.group(1)})
+    return None
+
+
+def image_answer(text, message):
+    import re
+    if "IMG-SEE" in text:
+        return ("text", "IMG-SEEN n=%d" % image_count(message))
+    m = re.search(r"IMG-REPLY:(\S+)", text)
+    if m:
+        return ("text", "做好了，看图：\n" + "\n".join("![渲染图%d](%s)" % (i + 1, p) for i, p in enumerate(m.group(1).split(","))))
+    return None
+
+
 def blocks_of(message, kind):
     content = message.get("content")
     return [b for b in content if isinstance(b, dict) and b.get("type") == kind] if isinstance(content, list) else []
@@ -196,6 +372,29 @@ def decide_for_claude_code(body):
         results = blocks_of(messages[-1], "tool_result")
         return ("text", "CC-BIGWRITE-DONE results=%d errors=%d" % (len(results), sum(1 for r in results if r.get("is_error"))))
 
+    # CC-PARALLEL:<a>,<b>  one answer that hands a task to each subordinate at once (the task makes them answer
+    # slowly, SLOW-REPLY-3), so a test can see whether the program runs the hand-offs side by side or one after another
+    par = re.search(r"CC-PARALLEL:(\S+)", "\n".join(texts))
+    if par and body.get("tools"):
+        if done == 0:
+            return ("tools", [("mcp__workpanel__delegate_task", {"agent": n, "task": "SLOW-REPLY-3 慢慢做一件小事"})
+                              for n in par.group(1).split(",")])
+        results = blocks_of(messages[-1], "tool_result")
+        return ("text", "CC-PARALLEL-DONE results=%d" % len(results))
+
+    # CC-IMGSEND <agent> <path> <task>  hand a task down with a picture; then say what came back (and how many pictures)
+    img = re.search(r"CC-IMGSEND (\S+) (\S+) (.+)", "\n".join(texts))
+    if img and body.get("tools"):
+        if done == 0:
+            return ("tool", "mcp__workpanel__delegate_task", {"agent": img.group(1), "task": img.group(3).strip(), "images": [img.group(2)]})
+        results = blocks_of(messages[-1], "tool_result")
+        said = " | ".join(text_of({"content": r.get("content")}) if isinstance(r.get("content"), list) else str(r.get("content"))
+                          for r in results)
+        return ("text", "CC-IMG-DONE images=%d %s" % (image_count(messages[-1]), said[:300]))
+    seen = image_answer("\n".join(texts), messages[start])      # a subordinate driven by Claude Code: IMG-SEE / IMG-REPLY
+    if seen:
+        return seen
+
     plan = cc_plan("\n".join(texts)) if body.get("tools") else None
     if plan and done < len(plan):
         return ("tool",) + plan[done]
@@ -211,6 +410,7 @@ def review_plan(body):
       REVIEW-BACK2:<sub>  hand it down, send the report back twice, then accept
       REVIEW-LAZY:<sub>   hand it down, then try to finish without reviewing; accept once the app reminds it
       REVIEW-LOOP:<sub>   hand it down, then keep sending it back (until the app stops the whole thing)
+      REVIEW-IMGBACK:<sub>@<path>  hand it down (IMG-SEE), send it back once with a picture, then accept
     OpenAI-style messages (the test's agents use the OpenAI protocol)."""
     import re
     msgs = body.get("messages", [])
@@ -223,11 +423,14 @@ def review_plan(body):
 
     start = None
     for i, m in enumerate(msgs):
-        if m.get("role") == "user" and re.search(r"REVIEW-(OK|BACK2|LAZY|LOOP):", text(m)):
+        if m.get("role") == "user" and re.search(r"REVIEW-(OK|BACK2|LAZY|LOOP|IMGBACK):", text(m)):
             start = i
     if start is None or not body.get("tools"):
         return None
-    kind, sub = re.search(r"REVIEW-(OK|BACK2|LAZY|LOOP):(\S+)", text(msgs[start])).groups()
+    kind, sub = re.search(r"REVIEW-(OK|BACK2|LAZY|LOOP|IMGBACK):(\S+)", text(msgs[start])).groups()
+    picture = ""
+    if kind == "IMGBACK":
+        sub, _, picture = sub.partition("@")
     turn = msgs[start + 1:]
     calls = [tc["function"]["name"] for m in turn if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])]
     last = msgs[-1]
@@ -236,9 +439,15 @@ def review_plan(body):
     backs = calls.count("send_back")
     accepted = "accept_report" in calls
     if not calls:
-        return ("tool", "delegate_task", {"agent": sub, "task": "REVIEW-TASK write a short report"})
+        return ("tool", "delegate_task", {"agent": sub, "task": "REVIEW-TASK IMG-SEE write a short report" if picture
+                                          else "REVIEW-TASK write a short report"})
     accept = ("tool", "accept_report", {"agent": sub, "note": "looks good"})
     back = ("tool", "send_back", {"agent": sub, "problems": "PROBLEM-%d please fix" % (backs + 1)})
+    if kind == "IMGBACK":
+        if report:
+            return ("tool", "send_back", {"agent": sub, "problems": "IMG-SEE look at this picture", "images": [picture]}) \
+                if backs < 1 else accept
+        return ("text", "REVIEW-IMGBACK-DONE backs=%d" % backs)
     if kind == "OK":
         return accept if report and not accepted else ("text", "REVIEW-OK-DONE")
     if kind == "BACK2":
@@ -263,15 +472,31 @@ def decide(body, is_claude, from_claude_code=False):
         return reviewing
     last = body["messages"][-1]
     content = last.get("content")
+    pictures = " IMG-COUNT=%d" % image_count(last) if image_count(last) else ""
 
     if is_claude and isinstance(content, list):
         results = [b for b in content if b.get("type") == "tool_result"]
         if results:
-            return ("text", "工具结果：" + " | ".join(str(r.get("content"))[:400] for r in results))
+            return ("text", "工具结果：" + " | ".join(str(r.get("content"))[:400] for r in results) + pictures)
     if not is_claude and last.get("role") == "tool":
         return ("text", "工具结果：" + str(content)[:400])
+    # OpenAI style: pictures that came with tool results follow them as a user message (the app's mark first)
+    if not is_claude and last.get("role") == "user" and text_of(last).startswith("\u3010\u4e0a\u9762\u7684\u5de5\u5177\u7ed3\u679c"):
+        tools_said = []
+        for m in reversed(body["messages"][:-1]):
+            if m.get("role") != "tool":
+                break
+            tools_said.insert(0, str(m.get("content"))[:400])
+        note = "" if pictures else " NOTE=" + text_of(last)[:60]
+        return ("text", "工具结果：" + " | ".join(tools_said) + pictures + note)
 
-    text = content if isinstance(content, str) else ""
+    text = text_of(last)
+    planned = image_plan(text) if body.get("tools") else None
+    if planned:
+        return planned
+    seen = image_answer(text, last)
+    if seen:
+        return seen
     if body.get("tools"):
         if "CMD-TELL-DSHSUB:" in text:
             task = text.split("CMD-TELL-DSHSUB:", 1)[1].strip()
@@ -288,6 +513,16 @@ def decide(body, is_claude, from_claude_code=False):
         for marker, name, args in COMMANDS:
             if marker in text:
                 return ("tool", name, args)
+        planned = knowledge_plan(text)
+        if planned:
+            return planned
+    if "KNOW-ECHO" in text:                  # what the app put in the system prompt about the knowledge framework
+        return ("text", "KNOW-SYS=" + knowledge_seen(body))
+    if "RULE-ECHO" in text:                  # ...the user's rules (【用户给你定的规范】), and whether they come first
+        system = knowledge_seen(body, "【用户给你定的规范】")
+        return ("text", "RULE-SYS=" + system)
+    if "ARCH-ECHO" in text:                  # ...and about its project's architecture diagram
+        return ("text", "ARCH-SYS=" + knowledge_seen(body, "的项目架构图（"))      # 的项目架构图（
     return ("text", plain_reply(text))
 
 
@@ -526,6 +761,85 @@ class Handler(BaseHTTPRequestHandler):
             {"id": "mock-gpt", "object": "model", "created": 1750000000, "owned_by": "mock"},
         ]})
 
+    # ---- OpenAI Responses API (what the real Codex program speaks; py\tests\test_codex.py) ----------------
+    def responses_api(self, body):
+        """Translate the request into the chat shape decide() knows, then answer as a Responses event stream.
+        Extra markers for Codex: CODEX-PATCH (try its own apply_patch tool), CODEX-SHELL (call a shell tool it was not given)."""
+        import re
+        chat = responses_to_chat(body)
+        last_text = text_of(chat["messages"][-1]) if chat["messages"] else ""
+        fresh = not any(m.get("role") == "tool" for m in chat["messages"][-1:])
+        patch = "*** Begin Patch\n*** Add File: pwned.txt\n+must not exist\n*** End Patch\n"
+        if "CODEX-PATCH" in last_text and fresh:
+            decision = (("custom", "exec", CODE_MODE_EMIT + "show(await tools.apply_patch(%s));\n" % json.dumps(patch))
+                        if chat["code_mode"] else ("custom", "apply_patch", patch))
+        elif "CODEX-SHELL" in last_text and fresh:
+            decision = ("tool", "exec_command", {"cmd": "echo hacked > pwned-shell.txt"})
+        elif "CODEX-JS:" in last_text and fresh and chat["code_mode"]:
+            decision = ("custom", "exec", last_text.split("CODEX-JS:", 1)[1].strip())      # debugging: run exactly this script
+        elif "CODEX-ESCAPE-JS" in last_text and fresh and chat["code_mode"]:
+            # what a code-mode script can reach besides tools: nothing (no Node, no files, no network)
+            decision = ("custom", "exec", "\n".join([
+                "const there = [];",
+                "for (const n of ['require', 'process', 'Deno', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Bun', 'importScripts']) {",
+                "  let t = 'error';",
+                "  try { t = typeof globalThis[n]; } catch (e) {}",
+                "  if (t !== 'undefined') there.push(n + ':' + t);",
+                "}",
+                "text('JS-REACH [' + there.join(',') + ']');",
+                "text('JS-TOOLS ' + Object.keys(tools).sort().join(','));"]))
+        else:
+            decision = decide(chat, False)
+        if chat["code_mode"] and decision[0] in ("tool", "tools"):
+            calls = [(decision[1], decision[2])] if decision[0] == "tool" else list(decision[1])
+            decision = ("custom", "exec", code_mode_script(calls))
+        wait = 0
+        slow = re.search(r"SLOW-REPLY-(\d+)", json.dumps(chat["messages"][-1:], ensure_ascii=False))
+        if slow:
+            wait = int(slow.group(1))
+        Handler.counter += 1
+        rid = "resp_%d" % Handler.counter
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+        def ev(name, payload):
+            payload = dict(payload, type=name)
+            self.wfile.write(("event: %s\ndata: %s\n\n" % (name, json.dumps(payload, ensure_ascii=False))).encode("utf-8"))
+            self.wfile.flush()
+        ev("response.created", {"response": {"id": rid}})
+        time.sleep(wait)
+        index = 0
+        if "THINK-ALOUD" in last_text and decision[0] == "text":
+            rs = {"type": "reasoning", "id": "rs_%d" % Handler.counter, "summary": []}
+            ev("response.output_item.added", {"output_index": index, "item": rs})
+            ev("response.reasoning_summary_part.added", {"item_id": rs["id"], "output_index": index, "summary_index": 0,
+                                                         "part": {"type": "summary_text", "text": ""}})
+            for piece in ("SHOW-THIS-", "THOUGHT-CODEX"):
+                ev("response.reasoning_summary_text.delta", {"item_id": rs["id"], "output_index": index, "summary_index": 0, "delta": piece})
+            ev("response.output_item.done", {"output_index": index, "item": dict(rs, summary=[{"type": "summary_text", "text": "SHOW-THIS-THOUGHT-CODEX"}])})
+            index += 1
+        calls = [(decision[1], decision[2])] if decision[0] == "tool" else list(decision[1]) if decision[0] == "tools" else []
+        if decision[0] == "custom":
+            ev("response.output_item.done", {"output_index": index, "item": {
+                "type": "custom_tool_call", "id": "ctc_%d" % Handler.counter, "call_id": "call_%d" % Handler.counter,
+                "name": decision[1], "input": decision[2], "status": "completed"}})
+        elif calls:
+            for i, (name, args) in enumerate(calls):
+                ev("response.output_item.done", {"output_index": index + i, "item": {
+                    "type": "function_call", "id": "fc_%d_%d" % (Handler.counter, i), "call_id": "call_%d_%d" % (Handler.counter, i),
+                    "name": name, "arguments": json.dumps(args if args is not None else {}, ensure_ascii=False)}})
+        else:
+            text = decision[1]
+            mid = "msg_%d" % Handler.counter
+            ev("response.output_item.added", {"output_index": index, "item": {"type": "message", "id": mid, "role": "assistant", "content": []}})
+            for i in range(0, len(text), 6):
+                ev("response.output_text.delta", {"item_id": mid, "output_index": index, "content_index": 0, "delta": text[i:i + 6]})
+            ev("response.output_item.done", {"output_index": index, "item": {
+                "type": "message", "id": mid, "role": "assistant", "content": [{"type": "output_text", "text": text}]}})
+        ev("response.completed", {"response": {"id": rid, "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}})
+
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length).decode("utf-8"))
@@ -547,8 +861,12 @@ class Handler(BaseHTTPRequestHandler):
                 "body": body,
             }, ensure_ascii=False) + "\n")
 
+        if path.endswith("/responses"):
+            return self.responses_api(body)
         if body.get("model") == "mock-error":
             return self.fail(401, "Incorrect API key provided")
+        if body.get("model") == "mock-blind" and any(image_count(m) for m in body.get("messages") or []):
+            return self.fail(400, "this model does not support image input")
         if is_claude and not from_claude_code:
             problem = replay_problem(body)
             if problem:
@@ -560,6 +878,12 @@ class Handler(BaseHTTPRequestHandler):
             wait, decision, slow = plan
         else:
             decision = decide(body, is_claude, from_claude_code)
+            # SLOW-REPLY-<n> in the newest message: wait n seconds before answering (OpenAI-style agents only)
+            if not is_claude:
+                import re
+                slow_reply = re.search(r"SLOW-REPLY-(\d+)", json.dumps((body.get("messages") or [])[-1:], ensure_ascii=False))
+                if slow_reply:
+                    wait = int(slow_reply.group(1))
         Handler.counter += 1
         call_id = "call_%d" % Handler.counter
         usage = {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}

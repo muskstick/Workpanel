@@ -36,6 +36,9 @@ QLabel[ok="true"] {{ color: {OK}; }}
 QFrame#Card {{ background: {CARD}; border: 1px solid {LINE}; border-radius: 10px; }}
 QScrollArea {{ background: transparent; border: none; }}
 QScrollArea > QWidget > QWidget {{ background: transparent; }}
+QDialog, QMessageBox {{ background: {CARD}; }}
+QDialog QLabel, QMessageBox QLabel {{ color: {TEXT}; background: transparent; }}
+QComboBox QAbstractItemView {{ background: {CARD}; color: {TEXT}; selection-background-color: #E8EDFB; selection-color: {TEXT}; }}
 QMenu {{ background: {CARD}; border: 1px solid {LINE}; padding: 4px; }}
 QMenu::item {{ padding: 6px 22px; border-radius: 4px; }}
 QMenu::item:selected {{ background: #E8EDFB; color: {TEXT}; }}

@@ -271,6 +271,11 @@ def is_claude_code(ai) -> bool:
     return (ai or {}).get("Protocol") == "claude-code"
 
 
+def is_codex(ai) -> bool:
+    """由 OpenAI 官方的 Codex 程序驱动（用 ChatGPT 账号的 Codex 额度）。它只负责“想”，工具用工作台自己的，所以权限设置和普通 AI 一样。"""
+    return (ai or {}).get("Protocol") == "codex"
+
+
 def is_external(ai) -> bool:
     """自己会动手干活的外部程序（外部智能体、Claude Code），不是单纯的模型接口。"""
     return (ai or {}).get("Protocol") in ("acp", "claude-code")

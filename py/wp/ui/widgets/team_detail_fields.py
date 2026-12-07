@@ -73,6 +73,11 @@ def _refresh(view, k):
         view.dir_box.setText(a.get("WorkDir") or "")
     if not view.dir_box.hasFocus():
         view.dir_before = a.get("WorkDir") or ""
+    dir_warn = getattr(view, "dir_warn", None)          # 代码刚重新载入、方框还是旧的时没有这一行
+    if dir_warn is not None:
+        warn, detail = access.setup_warning(k, a)
+        dir_warn.setText(detail)
+        dir_warn.setVisible(bool(warn))
 
     ais = [("", "跟随默认 AI")] + [(x["Id"], x.get("Name") or "") for x in model.cfg(k)["Ais"]]
     ui.fill(view.ai_box, ais, a.get("AiId") or "")
@@ -124,15 +129,24 @@ def _refresh(view, k):
         box.clicked.connect(lambda on, other=other: view.grant_view(a, other, bool(on)))
         view.grant_list.layout().addWidget(box)
 
-    # 允许它直接找的同事：同一个大项目里除了它自己的每一位（代码刚重新载入、方框还是旧的时没有这一栏）
+    # 交流：上下级默认就能直接沟通（写明是谁，不用勾）；下面只列另外要勾的同事
+    talk_default = getattr(view, "talk_default", None)
+    boss, kids = org.parent(k, a), org.children(k, a)
+    if talk_default is not None:
+        who = ([f"上级「{boss.get('Name')}」"] if boss is not None else []) + \
+              (["直接下级" + "、".join(f"「{x.get('Name')}」" for x in kids)] if kids else [])
+        talk_default.setText(("上下级之间默认可以直接沟通，不用勾：" + "，".join(who) + "。" if who else
+                              "上下级之间默认可以直接沟通，不用勾。它现在没有上级，也没有下级。") +
+                             ("给下级派正式任务（要它交回、再验收）还是用派活。" if kids else ""))
+    # 另外允许它直接找的同事：同一个大项目里、上下级之外的每一位（代码刚重新载入、方框还是旧的时没有这一栏）
     talk_list = getattr(view, "talk_list", None)
-    # 它自己的直接下级不列：直接派活就行（派活、验收都走上下级）
-    peers = [x for x in model.cfg(k)["Agents"] if x is not a and projects.same_team(k, a, x) and x.get("ParentId") != a.get("Id")] \
+    hier = ([boss] if boss is not None else []) + kids
+    peers = [x for x in model.cfg(k)["Agents"] if x is not a and projects.same_team(k, a, x) and not org.contains(hier, x)] \
         if talk_list is not None else []
     if talk_list is not None:
         _clear(talk_list)
         if not peers:
-            _empty(talk_list, "（同一个大项目里没有别的主体）")
+            _empty(talk_list, "（同一个大项目里，上下级之外没有别的主体）")
     for other in peers:
         op = projects.of(k, other)
         box = QtWidgets.QCheckBox((other.get("Name") or "") + (f"（{op.get('Name')}）" if op is not None else ""))

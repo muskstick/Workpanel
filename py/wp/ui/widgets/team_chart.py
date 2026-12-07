@@ -18,7 +18,8 @@ from wp.ui.team import ui
 from wp.ui.widgets import team_canvas
 
 HELP = ("点方框选中它，在「AI 明细」里改设置；右键方框可以归类到项目、转移、添加下级、删除。按住方框拖动可以移动位置；"
-        "按住鼠标滚轮拖动可以移动整个画面，按住 Ctrl 滚动滚轮可以缩放。连上下级：按住方框下面的蓝色圆点，拖到另一个方框上松开。双击连线可以断开。")
+        "按住鼠标滚轮拖动可以移动整个画面，按住 Ctrl 滚动滚轮可以缩放。连上下级：按住方框下面的蓝色圆点，拖到另一个方框上松开。双击连线可以断开。"
+        "在空白处按住拖出一个框可以多选（Ctrl+点加选、Ctrl+A 全选），选中的一起拖动；「全屏」铺满整个屏幕。")
 
 ZOOM_MIN, ZOOM_MAX = 0.3, 2.0
 
@@ -75,6 +76,11 @@ class OrgView(QtWidgets.QWidget):
             zoom_row.addWidget(b)
         top.addSpacing(6)
         top.addLayout(zoom_row)
+        self.full_btn = QtWidgets.QPushButton("全屏")
+        self.full_btn.setObjectName("OrgFullScreen")
+        self.full_btn.setToolTip("铺满整个屏幕来看、来改（Esc 或 F11 退出）")
+        top.addWidget(self.full_btn)
+        self.full_window = None         # 这个视图就在全屏窗口里时，是那个窗口（按钮变成“退出全屏”）
         lay.addLayout(top)
 
         # 灰色的说明：这是哪个项目的团队、向谁汇报
@@ -117,6 +123,7 @@ class OrgView(QtWidgets.QWidget):
         self.zoom_in_btn.clicked.connect(lambda: self.set_zoom(self.zoom() * 1.25))
         self.zoom_text.clicked.connect(lambda: self.set_zoom(1.0))
         self.zoom_fit_btn.clicked.connect(self.zoom_to_fit)
+        self.full_btn.clicked.connect(self.toggle_fullscreen)
 
         bus = self.k.bus
         bus.on("agents-changed", self._agents_changed, self)
@@ -280,6 +287,34 @@ class OrgView(QtWidgets.QWidget):
         z = self.zoom()
         self.scroll.horizontalScrollBar().setValue(round(max(0.0, x0) * z))
         self.scroll.verticalScrollBar().setValue(round(max(0.0, y0) * z))
+
+    def toggle_fullscreen(self):
+        """铺满整个屏幕（见 wp.ui.fullscreen）：里面是同一个团队，整张图放进屏幕；已经在全屏窗口里就是退出。"""
+        if self.full_window is not None:
+            self.full_window.close()
+            return None
+        from wp.ui import fullscreen
+        had, zoom = "OrgZoom" in self.ctx.widget, self.ctx.widget.get("OrgZoom")
+        p = self.proj
+        title = "AI 团队" + (f" · 项目「{projects.path_name(self.k, p)}」" if p is not None else "")
+
+        def back():
+            if had:
+                self.ctx.widget["OrgZoom"] = zoom           # 全屏里缩放过：方框里还是原来的大小
+            else:
+                self.ctx.widget.pop("OrgZoom", None)
+            self.refresh_teams()
+            self.redraw()
+            self.refresh_zoom()
+            self.refresh_undo()
+            self.set_tip(self.focus.tip)
+        win = fullscreen.show(self.k, self, title, lambda: OrgView(self.ctx), back)
+        view = win.view
+        view.full_window = win
+        view.full_btn.hide()        # 全屏窗口上面自己有「退出全屏」
+        QtCore.QTimer.singleShot(0, view.zoom_to_fit)
+        view.surface.setFocus()
+        return win
 
     def refresh_zoom(self):
         z = self.zoom()

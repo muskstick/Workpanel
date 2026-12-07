@@ -105,6 +105,8 @@ def build(k):
     k.bus.on("chat-with", lambda agent_id: _chat_with(k, agent_id), root)
     k.bus.on("manage-servers", lambda: _settings(k, "servers"), root)
     k.bus.on("sections-changed", lambda: k.later(k.rebuild), root)
+    # AI 做完一件事：提醒你（不在工作台窗口时任务栏闪、标题写明谁做完了）
+    k.bus.on("run-finished", lambda aid, top, how: importlib.import_module("wp.ui.notify").run_finished(k, aid, top, how), root)
     k.window.set_content(root)
     k.runtime["shell_root"] = root
     _drop_leftovers(k)

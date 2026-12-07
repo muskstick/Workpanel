@@ -147,6 +147,15 @@ def preface(k, agent):
     return text + "）"
 
 
+def _rules(k, agent):
+    """用户在知识点栏里定的规范（见 wp.agents.knowledge.rules_brief）；没有就是空字符串。"""
+    try:
+        from wp.agents import knowledge
+        return knowledge.rules_brief(k, agent, tools=False)
+    except Exception:
+        return ""
+
+
 def _check_fence(k, agent, cwd):
     """外部智能体自己读写文件、不来逐个请求许可，工作台没法在工作目录里划出禁区：重叠时只能整个拒绝。"""
     clash = fence.fence_clash(k, agent, cwd)
@@ -241,6 +250,9 @@ def _run(k, agent, ai, prompt, ctx, emit, from_agent):
     # 对方有自己的记忆，所以只在新会话的第一句话里交代一次“你是谁”
     if is_new:
         parts.append(preface(k, agent) + "\n")
+    rules = _rules(k, agent)
+    if rules:                   # 用户定的规范：对方没有工作台的工具，每一句都带上，免得它做着做着偏了
+        parts.append(rules + "\n")
     if from_agent:
         parts.append(f"【上级「{from_agent.get('Name')}」交给你的任务】")
     parts.append(prompt)

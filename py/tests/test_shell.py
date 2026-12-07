@@ -26,7 +26,7 @@ shutil.copytree(SRC / "wp", code / "wp", ignore=shutil.ignore_patterns("__pycach
 os.environ["WORKPANEL_PY_DATA"] = str(work / "data")
 sys.path[:0] = [str(code), str(DEPS)]
 
-from PySide6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 app = QtWidgets.QApplication([])
@@ -367,6 +367,52 @@ md_mod = importlib.import_module("wp.ui.widgets.chat_markdown")
 check(not md_mod.has_markup("1.5倍速度没问题") and not md_mod.has_markup("你好，我是总管。")
       and "<i>" not in md_mod.inline("file_name_here 和 2 * 3 * 4") and "<i>斜体</i>" in md_mod.inline("这是*斜体*"),
       "markdown: plain sentences, file_names and arithmetic are left alone; *斜体* next to Chinese works")
+
+# 确认框的颜色：系统是深色模式（深色的调色板）时，照样是白底深字，不会深底深字看不清
+_old_palette = app.palette()
+_dark = QtGui.QPalette()
+for _role, _col in ((QtGui.QPalette.ColorRole.Window, "#202020"), (QtGui.QPalette.ColorRole.Base, "#1b1b1b"),
+                    (QtGui.QPalette.ColorRole.WindowText, "#ffffff"), (QtGui.QPalette.ColorRole.Text, "#ffffff")):
+    _dark.setColor(_role, QtGui.QColor(_col))
+app.setPalette(_dark)
+_box = QtWidgets.QMessageBox()
+_box.setText("「某某」想运行一条命令")
+_box.addButton("允许这一次", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+_box.adjustSize()
+_img = _box.grab().toImage()
+_bg = QtGui.QColor(_img.pixel(_img.width() - 4, 4))
+_lbl = next(w for w in _box.findChildren(QtWidgets.QLabel) if "想运行" in w.text())
+_fg = _lbl.palette().color(_lbl.foregroundRole())
+check(_bg.lightness() > 230 and _fg.lightness() < 80,
+      f"dialogs: with a dark system palette the confirm box is still light with dark text ({_bg.name()} / {_fg.name()})")
+_box.deleteLater()
+app.setPalette(_old_palette)
+
+# AI 做完一件事：你不在工作台窗口时，标题写明谁做完了（几个就写几个）；切回来恢复；交给下级的、你自己停下的不提醒
+notify_mod = importlib.import_module("wp.ui.notify")
+notify_mod.clear(k)
+_title0 = k.window.windowTitle()
+k.bus.emit("run-finished", lead["Id"], False, "done")
+k.bus.emit("run-finished", lead["Id"], True, "stopped")
+pump()
+check(k.window.windowTitle() == _title0, "notify: a subordinate's part and a run you stopped do not ring")
+k.window.isActiveWindow = lambda: False        # 当作你正在别的窗口里
+try:
+    k.bus.emit("run-finished", lead["Id"], True, "done")
+    pump()
+    check(f"「{lead['Name']}」做完了" in k.window.windowTitle() and k.window.windowTitle().startswith("✓"),
+          f"notify: away from the window, the title says who finished ({k.window.windowTitle()!r})")
+    k.bus.emit("run-finished", lead["Id"], True, "error")
+    pump()
+    check("2 件事有结果了" in k.window.windowTitle(), f"notify: several results are counted ({k.window.windowTitle()!r})")
+finally:
+    del k.window.isActiveWindow
+QtWidgets.QApplication.sendEvent(k.window, QtCore.QEvent(QtCore.QEvent.Type.WindowActivate))
+pump()
+check(k.window.windowTitle() == notify_mod.TITLE, "notify: coming back to the window puts the title back")
+k.bus.emit("run-finished", lead["Id"], True, "done")
+pump()
+check(k.window.windowTitle() == notify_mod.TITLE, "notify: while you are looking at the window, only a small hint shows (the title stays)")
 
 # 插话：不让它停下
 inp.setPlainText("顺便看看 b.txt")

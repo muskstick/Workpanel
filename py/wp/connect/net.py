@@ -395,9 +395,21 @@ def abort(resp):
         socks.append(resp.raw._fp.fp.raw._sock)
     except Exception:
         pass
+    seen = set()
     for s in socks:
+        if id(s) in seen:
+            continue
+        seen.add(id(s))
         try:
             s.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        # Windows 上光 shutdown 叫不醒正卡在 recv 里的那个线程（要等对方再发来东西，模型一直没出声时“停止”就一直停不下）。
+        # 把底下的连接直接关掉才行：先 detach（这个 socket 对象不再管这个连接，之后不会重复关掉别人刚拿到的同号连接），再关。
+        try:
+            fd = s.detach()
+            if fd is not None and fd >= 0:
+                socket.close(fd)
         except Exception:
             pass
     try:

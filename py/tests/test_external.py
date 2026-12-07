@@ -436,6 +436,11 @@ replies, code = in_background(lambda: relay_talk(entry, [
 check(replies[0] and replies[0]["result"]["serverInfo"]["name"] == "workpanel" and replies[0]["result"]["protocolVersion"] == "2025-06-18",
       "relay: initialize answered by the app through the pipe")
 check(replies[1] and [t["name"] for t in replies[1]["result"]["tools"]] == ["panel_read", "server_read_file"], "relay: tools/list through the pipe")
+check(replies[1] and not any("annotations" in t for t in replies[1]["result"]["tools"]),
+      "relay: ordinary tools are not marked (Claude Code keeps running them one at a time)")
+_listed = tool_relay.listing([{"name": n, "parameters": {"type": "object"}} for n in ("delegate_task", "send_back", "ask_peer", "panel_note", "accept_report")])
+check([t.get("annotations", {}).get("readOnlyHint") is True for t in _listed] == [True, True, True, False, False],
+      "relay: delegating, sending back and asking are marked so Claude Code runs several of them at the same time")
 check(replies[2] and replies[2]["result"]["content"][0]["text"] == 'FAKE-RESULT panel_read {"widget": "待办"}'
       and replies[2]["result"]["isError"] is False and FakeTools.calls[-1][:2] == ("编程测试", "panel_read"),
       "relay: tools/call runs in the app (through its tools module) and the result comes back")

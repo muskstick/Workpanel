@@ -14,7 +14,8 @@
 
 正在运行的东西都放在 k.runtime["runner"]：哪些主体在干活（LiveRun）、消息更新的节流。
 会话（agent["Messages"]）一有变化就发事件：messages-changed（多了 / 少了消息）、message-updated（正在生成的那条变了，约每秒 10 次）、
-busy-changed（开始 / 结束干活）。由 Claude Code、外部智能体驱动的主体，整轮交给 wp.connect.claude_code / acp 的 run_turn。
+busy-changed（开始 / 结束干活）、run-finished（主体 id, 是不是一整件事的最外层, done / error / stopped / halted）。
+由 Claude Code、外部智能体驱动的主体，整轮交给 wp.connect.claude_code / acp 的 run_turn。
 """
 import datetime
 import importlib
@@ -23,7 +24,7 @@ import threading
 import time
 
 from wp.agents import attachments as attaching
-from wp.agents import panel_tools, run_context, team_util, tools, tools_files, tools_team
+from wp.agents import knowledge, panel_tools, panel_tools_arch, run_context, team_util, tools, tools_files, tools_team
 from wp.connect import ai_client, net
 from wp.core import model, store
 
@@ -132,17 +133,20 @@ def send(k, agent_id, text, from_name="", attachments=None):
     return None
 
 
-def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False):
+def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False, attachments=None):
     """
     在调用的线程里让它做完这一轮，返回结果文字（派活、定时任务、工作流、同事商量用）。
     from_agent：把任务交下来的上级（dict）；ctx：上级那一轮的 RunContext（交给下级时）；cancel：外面的停止开关（threading.Event）。
     peer：同事找它商量（ask_peer）——from_name 是同事的名字，text 自己写明了是谁、什么事，不再当成“上级交给你的任务”。
+    attachments：跟着这句话一起交给它的附件（派活、打回、找人商量时附的图片，wp.agents.attachments 做好的），
+    和用户在会话框里附的一样存进它的会话、交给模型看。
     """
     agent = model.find_agent(k, agent_id)
     if agent is None:
         raise ValueError("找不到这个主体（可能已经被删除了）。")
     live = _begin(k, agent, ctx, cancel)
     live.peer = bool(peer)
+    live.attachments = [x for x in (attachments or []) if isinstance(x, dict)]
     return _execute(k, agent, text, from_agent, from_name or "", live)
 
 
@@ -177,6 +181,57 @@ def steer(k, agent_id, text, interrupt=False):
     ai = model.find_ai(k, agent.get("AiId"))
     note_ = live.add(text, interrupt, stops_first=ai is not None and ai.get("Protocol") == "acp")
     return note_["line"]["Content"]
+
+
+def can_withdraw(k, agent_id, msg):
+    """
+    用户发给它的这句话（会话里的那条消息）现在能不能撤回：(能不能, 一句说明)。
+    · 它在干活时插的话，还在排队、没交给它：能，从队里拿掉；
+    · 这句话开启了这一轮，它还什么都没回（没说话、没动手），而且它是直接接入的模型或 Codex（记忆来自工作台的聊天记录）：
+      能，停下这一轮，以后的轮次里也没有这句话；
+    · 别的（已经交给它了、它已经开始回应了、Claude Code 这类外部智能体已经拿到了）：不能。
+    """
+    live = live_run(k, agent_id)
+    if live is None or not isinstance(msg, dict) or msg.get("Role") != "user" or msg.get("From") or msg.get("Peer"):
+        return False, "这句话已经处理完了，撤回不了。"
+    if msg.get("Withdrawn"):
+        return False, "已经撤回了。"
+    note_ = live.find(msg)
+    if note_ is not None:
+        return (True, "它还没收到这句插话。") if live.queued(note_) else (False, "这句插话已经交给它了，撤回不了。可以再插一句，让它别管那句话。")
+    if getattr(live, "prompt_msg", None) is not msg or live.ctx.depth != 0:
+        return False, "这句话已经交给它了，撤回不了。"
+    ai = model.find_ai(k, live.agent.get("AiId"))
+    if model.is_external(ai):
+        return False, "外部智能体（Claude Code 等）一收到就记进它自己的会话了，撤回不了。可以按「停止」，再告诉它别管那句话。"
+    msgs = live.agent.get("Messages") or []
+    after = msgs[next((i for i, m in enumerate(msgs) if m is msg), len(msgs)) + 1:]
+    notes_ = {id(n["line"]) for n in live.all} | {id(n["bubble"]) for n in live.all}
+    if any(id(m) not in notes_ and (m.get("Role") == "tool" or (m.get("Role") == "assistant" and ((m.get("Content") or "").strip() or m.get("Thinking"))))
+           for m in after):
+        return False, "它已经开始回应这句话了，撤回不了。可以按「停止」。"
+    return True, "它还没开始回应这句话。"
+
+
+def withdraw(k, agent_id, msg):
+    """撤回（见 can_withdraw）。返回 (撤回了没有, 一句说明)。撤回的话标上 Withdrawn / NotSent：会话里显示“已撤回”，以后也不再交给 AI。"""
+    ok, why = can_withdraw(k, agent_id, msg)
+    if not ok:
+        return False, why
+    live = live_run(k, agent_id)
+    note_ = live.find(msg)
+    if note_ is not None:
+        if not live.withdraw(note_):
+            return False, "这句插话刚刚交给它了，撤回不了。"
+        store.save(k)
+        return True, "撤回了：这句插话没有交给它。"
+    live.withdrawn = True               # 这一轮就此停下（不再记“已停止”那行字）
+    msg["Withdrawn"] = True
+    msg["NotSent"] = True
+    k.bus.emit("message-updated", agent_id, msg)
+    live.ctx.root.set()
+    store.save(k)
+    return True, "撤回了：这一轮停下了，以后它也不会看到这句话。"
 
 
 def shutdown(k):
@@ -220,19 +275,25 @@ def _begin(k, agent, parent_ctx, cancel):
 
 def _execute(k, agent, text, from_agent, from_name, live):
     ctx = live.ctx
+    how = "done"                # 这一轮怎么结束的：done 做完 / error 出错 / stopped 停下（发 run-finished 用）
     try:
         return _loop(k, agent, text, from_agent, from_name, ctx, live)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
+            how = "stopped" if not ctx.job.halt_reason else "halted"
             halt = ctx.job.halt_reason
             if halt:
                 why = (f"（已停下来：{halt}。请你看一下再决定怎么做；回复它就会接着做。）" if ctx.depth == 0 else f"（已停止：{halt}）")
             elif ctx.cut:
                 why = "（已停止：交代这件事的上级被用户打断了，这件事先停在这里）"
+            elif getattr(live, "withdrawn", False):
+                why = ""                # 用户撤回了开启这一轮的那句话：会话里那句话已经标成“已撤回”，不再多记一行
             else:
                 why = "（已停止）"
-            note(k, agent, why)
+            if why:
+                note(k, agent, why)
             raise run_context.Stopped(halt or "已停止") from e
+        how = "error"
         said = "出错了：" + str(e)
         if attaching.has_images(getattr(live, "attachments", None)) and isinstance(e, ai_client.AiError):
             said += "\n\n（这条消息带了图片。如果这个模型不能看图片，就会这样出错：可以换一个能看图的模型，或者不带图片再发。）"
@@ -251,6 +312,8 @@ def _execute(k, agent, text, from_agent, from_name, live):
             # 这一轮结束了：关掉它的开关，这样还挂在这一轮上的东西（没人回答的确认框、被丢下的下级任务）都会跟着结束
             ctx.cancel.set()
         store.save(k)
+        # 一整件事结束了（你或定时任务交代的那一轮，不是交给下级的那些）：界面据此提醒你（见 wp.ui.notify）
+        k.bus.emit("run-finished", agent["Id"], bool(getattr(live, "top", False)), how)
 
 
 def cut_text(outcome):
@@ -322,10 +385,11 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
     extra = {"Attachments": atts} if atts else {}
     if ctx.peer:
         extra["Peer"] = True        # 同事找它商量：话里已经写明了，显示和以后的轮次都不当成上级交代的任务
-    add_message(k, agent, model.new_message("user", text, From=from_label, **extra))
+    live.prompt_msg = add_message(k, agent, model.new_message("user", text, From=from_label, **extra))     # 撤回时认它（见 can_withdraw）
 
     # 由外部智能体（如 DSH、Claude Code）驱动的主体：整轮工作都在对方那边完成，这里只负责递话和把关。
-    if model.is_external(ai):
+    # Codex 也走这条路：它在自己的程序里想，要用的工具交回工作台执行（见 wp.connect.codex）。
+    if model.is_external(ai) or model.is_codex(ai):
         return _external(k, agent, ai, text, from_label, ctx, live)
 
     # 以前的轮次只带文字；本轮内的工具往来则完整保留、只追加不改动。
@@ -385,9 +449,14 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
             try:
                 turn = ai_client.chat(k, ai, messages, system, model_tools, on_text,
                                       on_thinking if model.cfg(k).get("ShowThinking", True) else None, cancel=sctx.cancel)
-            except Exception:
+            except Exception as e:
                 if interrupted():
                     continue        # 它说到一半被用户打断：说出来的留在界面上，下一步开始前把插话交给它
+                # 工具结果里附了图片（读到的图片文件、汇报里带的图），模型却不收图片：去掉图片再试一次
+                said = str(e)
+                if isinstance(e, ai_client.AiError) and said.startswith("HTTP 4") and not said.startswith("HTTP 429")                         and ai_client.drop_tool_pictures(messages):
+                    note(k, agent, "（这个模型好像看不了图片：工具结果里的图片没有附上，只给它文字）")
+                    continue
                 raise
             finally:
                 if bubble[0] is not None:
@@ -459,12 +528,15 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
                         return
                     line["Content"] += "  →  " + outcome["brief"]
                     line["IsError"] = bool(outcome["is_error"])
-                    results[i] = (call, outcome["text"], outcome["is_error"])
+                    # 带图片的结果（下级汇报里附的图、读到的图片文件）：图片跟着交给模型看（见 ai_client.append_tool_results）
+                    pictures = [p for p in attaching.parts(outcome.get("images")) if p.get("type") == "image"] \
+                        if outcome.get("images") else []
+                    results[i] = (call, outcome["text"], outcome["is_error"], pictures)
                 finally:
                     updated(k, agent, line, force=True)
 
             # 同时交给几位下级的任务可以并行；其余操作（尤其是改文件）按顺序一个一个来。
-            if len(calls) > 1 and all(c["name"] in ("delegate_task", "send_back", "accept_report") for c in calls):
+            if len(calls) > 1 and all(c["name"] in ("delegate_task", "send_back", "accept_report", "ask_peer") for c in calls):
                 errors = [None] * len(calls)
 
                 def guarded(i):
@@ -505,7 +577,8 @@ def _external(k, agent, ai, text, from_label, ctx, live):
     run_turn 返回 {"text", "error"}，被停止时还有 "cancelled": True。上级是谁由对方自己写在话前面（from_agent）。
     """
     claude = ai.get("Protocol") == "claude-code"
-    module_name = "wp.connect.claude_code" if claude else "wp.connect.acp"
+    codex = ai.get("Protocol") == "codex"
+    module_name = "wp.connect.claude_code" if claude else "wp.connect.codex" if codex else "wp.connect.acp"
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as e:
@@ -513,7 +586,7 @@ def _external(k, agent, ai, text, from_label, ctx, live):
             raise
         module = None
     if module is None or not hasattr(module, "run_turn"):
-        raise ai_client.AiError(f"「{ai.get('Name', '')}」是{'Claude Code' if claude else '外部智能体'}，这种接入还没有搬到新版里，暂时用不了。")
+        raise ai_client.AiError(f"「{ai.get('Name', '')}」是{'Claude Code' if claude else 'Codex' if codex else '外部智能体'}，这种接入还没有搬到新版里，暂时用不了。")
     from_agent = ctx.from_agent
     # 交下来的是一个主体：对方自己在话前面写清楚是谁交代的；只有名字（不是主体）时在这里写上
     prompt = (f"【上级「{from_label}」交给你的任务】\n{text}" if from_label and from_agent is None and not getattr(ctx, "peer", False)
@@ -647,12 +720,31 @@ def team_note(k, agent, prefix=""):
         lines.append("你是总监，最上层各个项目的总管都向你汇报。")
     if led is not None and led is not project:          # 从所在的这一层接管了下面一个项目
         lines.append(f"你同时是项目「{team_util.path_name(k, led)}」的总管：那个项目里直接归你管的成员都在上面的直接下级里。")
+    # 图片：能看文件的主体（有工作目录）才能附自己工作目录里的图
+    if tools_files.work_dir_of(agent) is not None and tools_files.files_level(agent) != "None":
+        sends = [n for n in ("delegate_task", "send_back", "ask_peer") if n in team]
+        if sends:
+            lines.append(f"{'、'.join(prefix + n for n in sends)} 都可以附图片：把你工作目录里图片的路径填在 images 里（一次最多 6 张），"
+                         "工作台会把图真正附给对方，它能直接看到。")
+        if team_util.parent(k, agent) is not None or tools_team.hierarchy_peers(k, agent) or tools_team.colleague_peers(k, agent):
+            lines.append("交回汇报、或者回复找你商量的人时，要给对方看图片（渲染图、截图……），就在回复里用 ![说明](图片的完整路径) 写上"
+                         "（图片要在你的工作目录里），工作台会把图一起交给对方。")
     if "create_subordinate" in team:
         lines.append(f"需要帮手而现有的下级不合适时，可以用 {prefix}create_subordinate 申请新建一个下级（用户会先确认；新下级一开始没有任何权限）。别为了小事就新建。")
     if "ask_peer" in team:
-        names = "、".join(f"「{x.get('Name', '')}」" for x in tools_team.peers(k, agent))
-        lines.append(f"用户允许你直接找这些同事商量：{names}（用 {prefix}ask_peer，把话发给对方、等它回复）。它们不是你的下级：可以请教、对口径、请它看看你的东西，"
-                     "但不能给它们派活，也不需要验收；它们看不到你和用户的对话，背景要写清楚。别为了小事来回找。")
+        hier = tools_team.hierarchy_peers(k, agent)
+        coll = tools_team.colleague_peers(k, agent)
+        if hier:
+            has_boss = team_util.parent(k, agent) is not None
+            hier_names = "、".join(f"「{x.get('Name', '')}」" for x in hier)
+            lines.append(f"上下级之间默认可以直接沟通：{hier_names}（用 {prefix}ask_peer 把话发给对方、等它回复）。"
+                         + (f"给下级派正式任务（要它交回、你验收）还是用 {prefix}delegate_task；只是问下级一句话可以用 {prefix}ask_peer。"
+                            if "delegate_task" in team else "")
+                         + ("你在做上级交下来的事时，上级在等你交回结果、回复不了你：那时有问题就写进汇报里交回去。" if has_boss else ""))
+        if coll:
+            names = "、".join(f"「{x.get('Name', '')}」" for x in coll)
+            lines.append(f"用户另外允许你直接找这些同事商量：{names}（也用 {prefix}ask_peer）。它们不是你的下级：可以请教、对口径、请它看看你的东西，"
+                         "但不能给它们派活，也不需要验收；它们看不到你和用户的对话，背景要写清楚。别为了小事来回找。")
     if "read_session" in team:
         viewable = team_util.viewable(k, agent)
         lines.append(f"会话是相互隔离的。除了自己的，你只能查看这些主体的会话：{'、'.join('「' + v.get('Name', '') + '」' for v in viewable)}"
@@ -708,10 +800,15 @@ def _who(k, agent):
     return "".join(line + "\n" for line in lines)
 
 
+def _rules(text):
+    return text.rstrip("\n") + "\n" if text else ""
+
+
 def system_prompt(k, agent, defs):
     """告诉模型它是谁、在团队里的位置、能做什么。真正的限制由工具强制执行，这里只是说明。"""
     names = {t["name"] for t in defs}
     text = _who(k, agent)
+    text += _rules(knowledge.rules_brief(k, agent, tools="knowledge_change" in names))      # 用户定的规范：放在最前面
     if "list_sessions" in names or "delegate_task" in names:
         text += team_note(k, agent, "")
     folder = tools_files.work_dir_of(agent)
@@ -734,8 +831,14 @@ def system_prompt(k, agent, defs):
         brief = _server_brief(k, agent)
         if brief:
             text += brief.rstrip("\n") + "\n"
-    if "panel_overview" in names:
+    if "panel_overview" in names or "arch_read" in names:     # 没开面板权限的主体也可能有项目架构图的两个工具
         text += panel_tools.brief(k, agent) + "\n"
+    if "arch_read" in names:                                # 它所在项目的架构图和挂的资料：每一轮自动带上
+        arch = panel_tools_arch.project_brief(k, agent)
+        if arch:
+            text += arch + "\n"
+    if "knowledge_change" in names:                         # 它自己的知识点框架（现在的样子也带上，不用每次先查）
+        text += knowledge.brief(k, agent) + "\n"
     for server, instructions in tools.mcp_servers_for(k, agent, [t for t in defs if tools.is_mcp(t["name"])]):
         text += (f"你可以使用外部服务「{server.get('Name', '')}」提供的工具（名字以 mcp__ 开头）"
                  + ("。" if server.get("AutoApprove") else "，每次使用用户都会先确认。") + "\n")
@@ -754,6 +857,7 @@ def context_for(k, agent, prefix=""):
     文件和命令由对方自己的工具完成（经工作台把关），所以这里只说团队、服务器、面板。
     """
     text = _who(k, agent)
+    text += _rules(knowledge.rules_brief(k, agent, prefix))
     team = team_note(k, agent, prefix)
     if team:
         text += team
@@ -763,4 +867,8 @@ def context_for(k, agent, prefix=""):
     panel = panel_tools.brief(k, agent, prefix)
     if panel:
         text += panel + "\n"
+    arch = panel_tools_arch.project_brief(k, agent, prefix)
+    if arch:
+        text += arch + "\n"
+    text += knowledge.brief(k, agent, prefix) + "\n"
     return text + _now_line()

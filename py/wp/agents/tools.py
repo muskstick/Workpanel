@@ -7,7 +7,7 @@ AI 主体能用的全部工具，以及每个工具背后的权限检查（和 C
  - 文件只能在主体自己的工作目录内访问，路径会先解析成绝对路径再比对（见 tools_files）。
 
 工具定义统一用 {"name", "description", "parameters"(JSON Schema)}。
-definitions(k, agent, ctx) 给出这个主体现在能用的全部工具（团队、文件、命令、服务器、面板、MCP）；
+definitions(k, agent, ctx) 给出这个主体现在能用的全部工具（团队、文件、命令、服务器、面板、知识点框架、MCP）；
 execute(k, agent, name, args, ctx) -> str 执行一个（execute_full 还会告诉你是不是出错了、给人看的一句话结果）。
 服务器工具由 wp.agents.server_tools、MCP 工具由 wp.connect.mcp 提供（那两块还没有时跳过）。
 """
@@ -15,7 +15,7 @@ import importlib
 import json
 import threading
 
-from wp.agents import panel_tools, run_context, tools_commands, tools_files, tools_team
+from wp.agents import knowledge, panel_tools, run_context, tools_commands, tools_files, tools_team
 from wp.core import model, store
 
 TEAM = ("list_sessions", "read_session", "delegate_task", "create_subordinate", "accept_report", "send_back", "ask_peer")
@@ -76,7 +76,7 @@ def _file_tools(k, a):
     if tools_files.at_least(a, "ReadOnly"):
         tools.append(define("list_files", "列出工作目录里某个文件夹的内容。",
                             P("path", "string", "相对工作目录的文件夹路径，留空表示工作目录本身", False)))
-        tools.append(define("read_file", "读取工作目录里的一个文本文件，返回带行号的内容。大文件请分段读。",
+        tools.append(define("read_file", "读取工作目录里的一个文本文件，返回带行号的内容。大文件请分段读。读的是图片（png、jpg、gif、webp……）时，图片会直接附上给你看。",
                             P("path", "string", "相对工作目录的文件路径", True),
                             P("start_line", "integer", "从第几行开始，默认 1", False),
                             P("max_lines", "integer", f"最多读多少行，默认 {tools_files.DEFAULT_READ_LINES}", False)))
@@ -139,6 +139,7 @@ def definitions(k, agent, ctx=None):
     tools += _file_tools(k, agent)
     tools += server_definitions(k, agent)          # 按每台服务器给到的权限档位出工具
     tools += panel_tools.definitions(k, agent)     # 用户允许它查看和修改面板内容时才有
+    tools += knowledge.definitions(k, agent)       # 它自己的知识点框架：和项目架构图一样直接给，不用开权限
     tools += mcp_definitions(k, agent)
     return tools
 
@@ -182,6 +183,8 @@ def describe(k, name, args):
                 return fn(k, name, args)
     if panel_tools.is_panel_tool(name):
         return panel_tools.describe(name, args)
+    if knowledge.is_knowledge_tool(name):
+        return knowledge.describe(name, args)
     if is_mcp(name):
         for t in mcp_definitions_cached(k, name):
             server = model.find_mcp(k, t.get("server_id"))
@@ -271,6 +274,8 @@ def _dispatch(k, a, name, args, ctx, parse_error=None):
         return _normalize(st.execute(k, a, name, args, ctx))
     if panel_tools.is_panel_tool(name):
         return panel_tools.execute(k, a, name, args, ctx)
+    if knowledge.is_knowledge_tool(name):
+        return knowledge.execute(k, a, name, args, ctx)
     handlers = {
         "list_sessions": tools_team.list_sessions,
         "read_session": tools_team.read_session,

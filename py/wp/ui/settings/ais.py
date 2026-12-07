@@ -40,7 +40,14 @@ PRESET_INTRO = ("列表按服务商排。同一家常有两种连接：按量付
                 "每一项下面写着它连的地址。套餐各家大多规定只能在指定的编程工具里用，所以交给官方的 Claude Code 程序去调用。"
                 "不少服务还分国内版和国际版，同样互不通用，请选和你申请密钥的网站对应的那一项。")
 PROTOCOLS = [("openai", "OpenAI 兼容接口（大多数服务）"), ("anthropic", "Claude 原生接口"),
-             ("acp", "外部智能体（如 DSH，自己会动手干活）"), ("claude-code", "Claude Code（Claude 账号，或别家的套餐）")]
+             ("acp", "外部智能体（如 DSH，自己会动手干活）"), ("claude-code", "Claude Code（Claude 账号，或别家的套餐）"),
+             ("codex", "Codex（ChatGPT 账号，花 Codex 的额度）")]
+CODEX_INTRO = ("用的是 OpenAI 官方的 Codex 程序和你的 ChatGPT 账号，不需要 API 密钥，用量算在你 ChatGPT 账号的 Codex 额度里。"
+               "登录在 Codex 自己的窗口和浏览器里完成，工作台看不到、也不保存你的账号和密码。\n"
+               "Codex 在这里只负责“想”：它自带的运行命令、改文件、浏览器、插件等功能都关掉了，要读写文件、运行命令、派活，"
+               "用的是工作台自己的工具，能做什么由「AI 团队」里每个主体的权限决定（和普通 AI 一样，默认什么都不能碰）。\n"
+               "工作台用自己的一份 Codex 设置（在数据文件夹里），和你平时用的 Codex 分开：不会用到你在那边装的插件、记的记忆，"
+               "所以第一次要在这里单独登录一次。")
 GREEN = "#1E8E4E"
 
 
@@ -159,6 +166,18 @@ def problem(k, ai):
         return "" if has_plan_key(ai) else "还没填套餐的密钥"
     if protocol == "acp":
         return "" if (ai.get("Command") or "").strip() else "还没填启动命令"
+    if protocol == "codex":
+        cx = pickers.optional("wp.connect.codex")
+        if cx is None:
+            return "Codex 接入还没搬过来"
+        try:
+            found = cx.locate(k, ai)
+        except Exception:
+            k.report(sys.exc_info(), "查找 Codex")
+            found = None
+        if found:
+            return ""
+        return "填的 Codex 位置找不到程序" if (ai.get("Command") or "").strip() else "在这台电脑上没有找到 Codex 程序"
     if not (ai.get("BaseUrl") or "").strip():
         return "还没填接口地址"
     if not (ai.get("Model") or "").strip():
@@ -176,6 +195,8 @@ def summary(ai):
         return "Claude Code · 套餐 " + (host_of(ai.get("BaseUrl")) or "（还没填地址）") + (" · " + m if m else "")
     if protocol == "claude-code":
         return "Claude Code · 用 Claude 账号登录" + (" · " + m if m else "")
+    if protocol == "codex":
+        return "Codex · 用 ChatGPT 账号登录" + (" · " + m if m else "")
     if protocol == "acp":
         return ("外部智能体 · " + (ai.get("Command") or "") + " " + " ".join(ai.get("Args") or [])).strip()
     return ai.get("Model") or ""
@@ -281,6 +302,8 @@ def detail(p):
         return "不用填地址和密钥，在 Claude Code 里用 Claude 账号登录"
     if protocol == "acp":
         return "装在这台电脑上的另一个 AI 程序，由工作台启动"
+    if protocol == "codex":
+        return "不用填地址和密钥，由官方的 Codex 程序调用，用 ChatGPT 账号登录"
     if "localhost" in url:
         return f"{url}　·　本机运行，不需要密钥"
     return f"{url}　·　按量付费的 API，工作台直接调用"
@@ -582,6 +605,25 @@ class AisView(QtWidgets.QWidget):
         where.addWidget(self.own_btn, 0, QtCore.Qt.AlignmentFlag.AlignTop)
         cl.addLayout(where)
         lay.addWidget(self.claude_panel)
+
+        # Codex：官方程序 + ChatGPT 账号
+        self.codex_panel = QtWidgets.QWidget()
+        self.codex_panel.setObjectName("CodexPanel")
+        xl = QtWidgets.QVBoxLayout(self.codex_panel)
+        xl.setContentsMargins(0, 0, 0, 0)
+        xl.setSpacing(4)
+        self.codex_intro = _note(CODEX_INTRO, name="CodexIntro")
+        self.codex_intro.setStyleSheet(f"color:{theme.SUB}; font-size:9pt; margin-top:6px;")
+        xl.addWidget(self.codex_intro)
+        xl.addWidget(_label("Codex 程序的位置（留空 = 自动查找：Codex 桌面版自带的，或 npm 装的命令行版）"))
+        self.codex_path = QtWidgets.QLineEdit()
+        self.codex_path.setObjectName("CodexPathBox")
+        self.codex_path.setFont(QtGui.QFont(theme.MONO, 9))
+        self.codex_path.textChanged.connect(self._codex_path_changed)
+        xl.addWidget(self.codex_path)
+        self.codex_where = _note(name="CodexWhereNote")
+        xl.addWidget(self.codex_where)
+        lay.addWidget(self.codex_panel)
 
         # 外部智能体：在本机启动一个程序，由它完成整个任务
         self.agent_panel = QtWidgets.QWidget()
@@ -898,6 +940,7 @@ class AisView(QtWidgets.QWidget):
             self.name_box.setText(ai.get("Name") or "")
             self.protocol_box.setCurrentIndex(max(0, self.protocol_box.findData(ai.get("Protocol") or "openai")))
             self.claude_path.setText(ai.get("Command") or "")
+            self.codex_path.setText(ai.get("Command") or "")
             self.command_box.setText(ai.get("Command") or "")
             self.args_box.setPlainText("\n".join(ai.get("Args") or []))
             env = secret.get(ai, "Env")
@@ -989,7 +1032,7 @@ class AisView(QtWidgets.QWidget):
         if new == old:
             return
         # 用户亲手把接口类型在“Claude Code”和别的类型之间切换时，原来的模型名对新类型没有意义
-        if "claude-code" in (new, old):
+        if "claude-code" in (new, old) or "codex" in (new, old):
             ai["Model"] = ""
             self.loading = True
             self.model_box.setText("")
@@ -1025,6 +1068,46 @@ class AisView(QtWidgets.QWidget):
         self.loading = False
         self.update_claude_where()
 
+    def _codex_path_changed(self, text):
+        if self.loading or self.ai is None:
+            return
+        self._set("Command", text)
+        self.loading = True
+        self.command_box.setText(text)
+        self.claude_path.setText(text)
+        self.loading = False
+        self.update_codex_where()
+
+    def update_codex_where(self):
+        """说明现在用的是哪一份 Codex。"""
+        ai = self.ai
+        if ai is None or not model.is_codex(ai):
+            return
+        cx = pickers.optional("wp.connect.codex")
+        if cx is None:
+            self.codex_where.setText("Codex 接入那一块还没搬过来，暂时用不了。")
+            return
+        try:
+            found = cx.locate(self.k, ai)
+        except Exception:
+            self.k.report(sys.exc_info(), "查找 Codex")
+            found = None
+        typed = (ai.get("Command") or "").strip()
+        try:
+            source = cx.where(self.k, ai) if hasattr(cx, "where") else None
+        except Exception:
+            source = None
+        if found:
+            self.codex_where.setText(
+                "用的是你填的这一份：" + found + "\n（Codex 能用哪些模型和程序的版本有关，旧版本拿不到新模型。清空这一栏会自动用 Codex 桌面版自带的那一份。）"
+                if typed else
+                "用的是 Codex 桌面版自带的那一份（随桌面版一起自动更新，和你在桌面版里看到的模型一样）：" + found
+                if source == "app" else
+                "自动找到的：" + found + "\n（没找到 Codex 桌面版。这一份不会自己更新，可能拿不到最新的模型；装了桌面版后会自动改用它自带的那一份。）")
+        else:
+            self.codex_where.setText("在填的这个位置没有找到程序。清空它可以改回自动查找。" if typed else
+                                     "这台电脑上还没有找到 Codex。请先安装 OpenAI 的 Codex（桌面版或命令行版），装好后点「测试连接」。")
+
     def _base_url_changed(self, text):
         self._set("BaseUrl", text)
         self.update_region_note()
@@ -1038,15 +1121,20 @@ class AisView(QtWidgets.QWidget):
     def show_panels(self):
         ai = self.ai
         claude = model.is_claude_code(ai)
+        codex = model.is_codex(ai)
         plan = claude and bool(ai.get("PlanMode"))
         agent = model.is_external(ai) and not claude
         self.claude_panel.setVisible(claude)
         self.claude_extras.setVisible(claude)
+        self.codex_panel.setVisible(codex)
         self.agent_panel.setVisible(agent)
         self.conn_panel.setVisible(not agent)
-        self.endpoint_rows.setVisible(not claude or plan)
-        self.api_panel.setVisible(not agent and not claude)
-        self.login_btn.setVisible(claude and not plan)
+        self.endpoint_rows.setVisible((not claude or plan) and not codex)
+        self.api_panel.setVisible(not agent and not claude and not codex)
+        self.login_btn.setVisible((claude and not plan) or codex)
+        self.login_btn.setText("登录 ChatGPT 账号…" if codex else "登录 Claude 账号…")
+        self.login_btn.setToolTip("打开 Codex 自己的登录窗口，它会带你到浏览器里登录 ChatGPT 账号。工作台不经手账号和密码。" if codex else
+                                  "打开 Claude Code 自己的登录窗口，它会带你到浏览器里登录。工作台不经手账号和密码。")
         self.loading = True
         self.account_mode.setChecked(claude and not plan)
         self.plan_mode.setChecked(plan)
@@ -1062,12 +1150,14 @@ class AisView(QtWidgets.QWidget):
             "本机运行的模型（如 Ollama）可以不填。")
         self.model_label.setText("模型名称（套餐里能用的模型，照服务商的文档填；从预设填入的是它文档里推荐的）" if plan
                                  else "模型（选填，留空用 Claude Code 的默认。可以填 fable、opus、sonnet 这样的简称）" if claude
+                                 else "模型（选填，留空用 Codex 的默认。点“获取最新模型”可以看你的账号能用哪些）" if codex
                                  else "模型名称")
         self.claude_env_label.setText(
             "环境变量（一行一个：名称=值。从预设填入的是服务商文档里推荐给 Claude Code 的设置，可以改；需要代理时加一行 HTTPS_PROXY=…。会加密保存）"
             if plan else "环境变量（选填，一行一个：名称=值。比如需要代理时填 HTTPS_PROXY=…。会加密保存）")
         self.update_region_note()
         self.update_claude_where()
+        self.update_codex_where()
         self.update_proxy_note()
 
     def update_proxy_note(self):
@@ -1078,7 +1168,7 @@ class AisView(QtWidgets.QWidget):
         text = self.proxy_box.text()
         kind, value = parse_proxy(text)
         claude = model.is_claude_code(ai)
-        external = model.is_external(ai)
+        external = model.is_external(ai) or model.is_codex(ai)
         bad = INVALID_PROXY if kind == "invalid" else NO_SOCKS if kind == "socks" and claude else ""
         if bad:
             note = bad
@@ -1198,7 +1288,8 @@ class AisView(QtWidgets.QWidget):
             return
         label = pv(p, "Label") or pv(p, "Name") or ""
         # 这个条目已经配置过的话，选预设会把它的接口类型、地址和模型都换掉，所以先问一句。
-        configured = model.is_external(ai) or bool(secret.get(ai, "ApiKey")) or bool((ai.get("BaseUrl") or "").strip())
+        configured = (model.is_external(ai) or model.is_codex(ai) or bool(secret.get(ai, "ApiKey"))
+                      or bool((ai.get("BaseUrl") or "").strip()))
         if configured and not dialogs.confirm(
                 self.k, "替换这个 AI 的设置",
                 f"「{ai.get('Name')}」已经有设置了。要把它改成「{label}」吗？\n\n"
@@ -1235,6 +1326,15 @@ class AisView(QtWidgets.QWidget):
             ai["Model"] = ""
             forget_sessions(self.k, ai)
             msg = "不用填任何东西。点「测试连接」看看这台电脑上有没有 Claude Code、登录了没有；没登录就点「登录 Claude 账号…」。"
+        elif protocol == "codex":
+            ai["Command"] = ""
+            ai["Args"] = []
+            ai["PlanMode"] = False
+            ai["BaseUrl"] = ""
+            ai["Model"] = ""
+            ai["SupportsTools"] = True
+            msg = ("不用填任何东西。点「测试连接」看看这台电脑上有没有 Codex、登录了没有；没登录就点「登录 ChatGPT 账号…」。\n"
+                   "然后到「AI 团队」里，把某个主体的“由哪个 AI 驱动”选成它，它能做什么照那个主体的权限来。")
         elif protocol == "acp":
             ai["Command"] = pv(p, "BaseUrl") or ""
             ai["Args"] = (pv(p, "Model") or "").split()
@@ -1329,6 +1429,10 @@ class AisView(QtWidgets.QWidget):
             self.model_list.addItem(item)
             if m["id"] == current:
                 self.model_list.setCurrentItem(item)
+        # 选中现在用的那个会把列表滚到它那里，排在最前面的（服务给的最新、默认的那几个）就被挡在上面看不见了——
+        # 先前用户就以为 Codex 里有的 GPT-6.2 面板取不到。所以总是回到最上面，现在用的照样高亮。
+        self.model_list.scrollToTop()
+        QtCore.QTimer.singleShot(0, self.model_list.scrollToTop)       # 列表排好版以后再回一次（选中引起的滚动可能晚一步）
 
     def _model_clicked(self, item):
         if self.ai is None:
@@ -1431,16 +1535,19 @@ class AisView(QtWidgets.QWidget):
         ai = self.ai
         if ai is None:
             return
-        cc = pickers.optional("wp.connect.claude_code")
+        codex = model.is_codex(ai)
+        cc = pickers.optional("wp.connect.codex" if codex else "wp.connect.claude_code")
         fn = getattr(cc, "login", None) if cc else None
         if fn is None:
-            return self._result("Claude Code 接入那一块还没搬过来，暂时登录不了。", False)
+            return self._result(("Codex" if codex else "Claude Code") + " 接入那一块还没搬过来，暂时登录不了。", False)
         k = self.k
+        who = "Codex" if codex else "Claude Code"
 
         def work():
             try:
                 fn(k, ai)
-                text, ok = "已打开 Claude Code 的登录窗口，请按里面的提示操作（它会打开浏览器让你登录）。\n登录完成、窗口关闭后，点「测试连接」确认。", None
+                text, ok = (f"已打开 {who} 的登录窗口，请按里面的提示操作（它会打开浏览器让你登录）。\n"
+                            "登录完成、窗口关闭后，点「测试连接」确认。"), None
             except Exception as e:
                 text, ok = "没能打开登录窗口：" + (str(e) or type(e).__name__), False
             k.ui(lambda: _alive(self) and self.ai is ai and self._result(text, ok))

@@ -129,6 +129,7 @@ class ProjectArchView(QtWidgets.QWidget):
             self._drop_view()
             sheet = arch_scan.project_sheet(self.widget, project_id)
             self.view = arch.ArchView(kinds.Ctx(self.k, self.ctx.section, sheet))
+            self.view.full_title = f"{self.widget.get('Title') or '项目架构图'} · 项目「{projects.path_name(self.k, p)}」"
             self.holder.addWidget(self.view, 1)
             self.shown = project_id
             if self.widget.get("ProjectId") != project_id:
