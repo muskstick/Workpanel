@@ -283,7 +283,7 @@ def fence_clash(k, a, cwd):
 
 def launcher_files():
     """打开工作台用的程序（被改掉就等于改了工作台本身）。"""
-    return [store.REPO / "打开新版工作台.bat", store.REPO / "打开工作台.bat", store.REPO / "打开工作台.exe"]
+    return [store.REPO / "打开工作台.bat", store.REPO / "打开新版工作台.bat", store.REPO / "打开工作台.exe"]     # 后两个是以前的名字、C# 版的
 
 
 def fenced_files(k):

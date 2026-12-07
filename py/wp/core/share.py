@@ -5,6 +5,8 @@
 （Assets\\Workpanel.ico），再加一个「打开工作台.bat」和一份「使用说明.txt」。
 你的数据（py-data：设置、AI 接入和密钥、项目和 AI 团队、会话、各种记录）、C# 版的东西（dist）、测试（py\\tests）、
 缓存（__pycache__）一律不放——是按“只挑程序文件”来挑的，不是按“去掉数据”来删的，以后多了别的数据文件夹也不会被带进去。
+本机自用、在 git 里排除了的代码文件（.gitignore、.git/info/exclude，比如带个人项目名的模块）也不放（见 local_only）。
+tools/release.py 发新版本时也用这里打包（在一份从 git 导出的干净源代码里打）。
 
 对方解压后双击「打开工作台.bat」：得到一个空白的工作台，数据放在他解压出来的那个文件夹里的 py-data；
 第一次打开时 main.py 会问他要不要下载用到的几个 Python 库（见 main.py 的 ensure_packages）。
@@ -62,14 +64,37 @@ README_TEXT = """工作台（Python 版）
 """
 
 
+def local_only(paths):
+    """
+    这些文件里，哪些是本机自用、不往外给的：源代码是 git 仓库时，git 说要忽略的（.gitignore、.git/info/exclude 里写了的，
+    比如带个人项目名的模块）。不是 git 仓库、没装 git、git 出错时就当都能给。返回 set(Path)。
+    """
+    if not (store.REPO / ".git").exists() or not paths:
+        return set()
+    import subprocess
+    rel = {p.relative_to(store.REPO).as_posix(): p for p in paths}
+    try:
+        done = subprocess.run(["git", "-c", "core.quotepath=off", "-C", str(store.REPO), "check-ignore", "--no-index", "--stdin"],
+                              input="\n".join(rel).encode("utf-8"), capture_output=True, timeout=15,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if done.returncode not in (0, 1):           # 1 = 一个都不忽略
+        return set()
+    out = done.stdout.decode("utf-8", "replace").splitlines()
+    return {rel[x.strip().strip('"')] for x in out if x.strip().strip('"') in rel}
+
+
 def program_files():
-    """[(在压缩包里的路径, 本机文件)]——只挑程序文件。"""
+    """[(在压缩包里的路径, 本机文件)]——只挑程序文件；本机自用的（见 local_only）不放。"""
     py = store.PY_ROOT
     out = [("py/main.py", py / "main.py")]
     if (py / "ARCHITECTURE.md").is_file():
         out.append(("py/ARCHITECTURE.md", py / "ARCHITECTURE.md"))
-    for f in sorted((py / "wp").rglob("*.py")):
-        if "__pycache__" in f.parts:
+    code = [f for f in sorted((py / "wp").rglob("*.py")) if "__pycache__" not in f.parts]
+    skip = local_only(code)
+    for f in code:
+        if f in skip:
             continue
         out.append(("py/" + f.relative_to(py).as_posix(), f))
     hl = store.REPO / "Highlighting"

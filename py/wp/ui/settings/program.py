@@ -13,7 +13,7 @@ from wp import kernel
 from wp.core import model, share, store
 from wp.ui import dialogs, theme
 
-INTRO = ("这是 Python 版的工作台。改了源代码（py\\wp 下面的 .py 文件）不用重开：工作台每半秒看一次，改了就自动载入，"
+INTRO = ("这是工作台（Python 写的，从 1.3.0 起只有这一个版本）。改了源代码（py\\wp 下面的 .py 文件）不用重开：工作台每半秒看一次，改了就自动载入，"
          "改出了错会在窗口最上面用红字写出是哪个文件、第几行，改好保存后红字自动消失；运行中出的问题记在窗口最下面的「问题」栏。"
          "只有内核（wp\\kernel.py）改了要重开工作台。你的设置、会话和其他数据都不受影响。")
 
@@ -106,8 +106,9 @@ class ProgramView(QtWidgets.QScrollArea):
             from PySide6 import __version__ as qt_version
         except ImportError:
             qt_version = "?"
+        from wp import version
         cl.addWidget(_text(f"入口是 main.py，各部分在 wp 文件夹里（结构和规矩见 ARCHITECTURE.md）。"
-                           f"\nPython {platform.python_version()} · PySide6 {qt_version} · {sys.executable}", "VersionText", sub=True))
+                           f"\n工作台 {version.VERSION} · Python {platform.python_version()} · PySide6 {qt_version} · {sys.executable}", "VersionText", sub=True))
         row = QtWidgets.QHBoxLayout()
         row.setContentsMargins(0, 8, 0, 0)
         b = QtWidgets.QPushButton("打开源代码文件夹")

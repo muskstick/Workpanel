@@ -260,7 +260,8 @@ def _sidebar(k, root):
     name = QtWidgets.QLabel("Workpanel")
     name.setObjectName("AppName")
     lay.addWidget(name)
-    sub = QtWidgets.QLabel("我的 AI 工作台 · Python 版")
+    from wp import version
+    sub = QtWidgets.QLabel(f"我的 AI 工作台 · {version.VERSION}")
     lay.addWidget(sub)
     lay.addSpacing(12)
     row = QtWidgets.QHBoxLayout()

@@ -325,9 +325,12 @@ def test_messages():
 
 # ═════════════════════════ scan：这个项目自己的文件 ═════════════════════════
 
-SCAN = ["*.cs", "Code/*.cs", "Core/*.cs", "Views/*.cs", "Agents/*.cs", "Connect/*.cs", "Servers/*.cs", "launcher/*.cs",
-        "tools/codetest/*.cs", "Highlighting/*.xshd", "Views/*.xaml", "*.xaml", "*.csproj", "tools/codetest/*.csproj",
-        "tools/*.json", "tools/codetest/obj/*.json", "tools/*.py", "py/wp/code/*.py", "py/wp/ui/code_*.py", "py/tests/test_code.py"]
+# 以前的 C# 版放在 legacy-csharp/ 里（2026-12-07 起只有 Python 版），它的文件照样拿来当各种语言的样本
+L = "legacy-csharp/"
+SCAN = [L + "*.cs", L + "Code/*.cs", L + "Core/*.cs", L + "Views/*.cs", L + "Agents/*.cs", L + "Connect/*.cs", L + "Servers/*.cs",
+        L + "launcher/*.cs", L + "tools/codetest/*.cs", "Highlighting/*.xshd", L + "Views/*.xaml", L + "*.xaml", L + "*.csproj",
+        L + "tools/codetest/*.csproj", L + "tools/*.json", L + "tools/codetest/obj/*.json", "tools/*.py", "py/wp/code/*.py",
+        "py/wp/ui/code_*.py", "py/tests/test_code.py"]
 
 
 def scan_files():

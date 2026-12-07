@@ -1,7 +1,7 @@
-# Workpanel 工作台（Python 版）—— 结构和规矩
+# Workpanel 工作台 —— 结构和规矩
 
-用 Python + PySide6 重写的 C# 版工作台（源代码最外层的 *.cs / Views / Agents / Connect / Servers / Code）。
-**功能、文字、权限规矩都照 C# 版来**：搬一块功能时先读懂对应的 C# 文件，界面上的中文说明尽量原样保留。
+用 Python + PySide6 写的工作台。从 1.3.0 起只有这一个版本：以前的 C# 版（WPF / .NET 8）不再维护，代码原样放在 `legacy-csharp/` 里备查
+（也在 GitHub 的 v1.2.0 标签里）。设置文件（config.json）的格式还是和 C# 版一样，下面很多地方写着“和 C# 版一样”，说的就是这个来历。
 
 ## 最重要的：改了代码马上生效
 
@@ -101,6 +101,10 @@ py/wp/connect/             连外面：net（代理、HTTP）、ai_client（Open
 py/wp/servers/             SSH（paramiko）：link、types
 py/wp/code/                代码查看：语言、高亮、配色、语法检查；py/wp/ui/code_view.py 是控件
 py/tests/                  不开窗口的自测（QT_QPA_PLATFORM=offscreen，数据放临时文件夹）
+tools/                     自测用的模拟服务（mock_server.py 等）；tools/release.py 发新版本（打标签、在 GitHub 建发布页、附分享包）
+Highlighting/、Assets/     代码上色规则（.xshd）和窗口图标：运行时从源代码最外层读
+打开工作台.bat             双击打开工作台（用 pythonw 运行 py/main.py）
+legacy-csharp/             以前的 C# 版（不再维护、不再编译，只是放着备查）
 ```
 
 ## 各块之间约好的接口（实现的人按这个写；用的人按这个调）
@@ -134,7 +138,7 @@ py/tests/                  不开窗口的自测（QT_QPA_PLATFORM=offscreen，�
 - 设置页里可以复用的：`wp.ui.settings.ais.problem(k, ai)`、`summary(ai)`；`wp.ui.widgets.pickers.optional(模块名)`（还没搬过来就返回 None）。
 - RunContext 的插话：`take_steering() -> [{"text","interrupt"}]`（取走即算送到）、`steering_interrupts()`、`steering_lost()`、`steering_back()`、`steering_delivered()`、`steering_arrived`（Event）；还有 `cancel`、`root`、`depth`、`job`、`grants`、`child()`、`step()` / `close()`、`cut`。
 - `tools.execute_full(k, agent, name, args, ctx) -> {"text","is_error","brief"}`（工具通道也用它）；`tools_files.ask(...)` / `tools_files.confirm(k, agent, title, detail, cancel=None, hint=None)` 是各块弹“允许吗”的统一入口，签名保持不变。
-- 文件禁区：数据文件夹、`py\`（代码，改了立即生效）、`dist`（C# 版和它的数据）、各主体的专属文件夹（`py-agent-workspaces`）、工作台自带的 Claude Code、服务器的密钥文件，以及最外层的 `打开新版工作台.bat`、`打开工作台.exe`。
+- 文件禁区：数据文件夹、`py\`（代码，改了立即生效）、`dist`（旧的 C# 版和它的数据）、各主体的专属文件夹（`py-agent-workspaces`）、工作台自带的 Claude Code、服务器的密钥文件，以及最外层的 `打开工作台.bat`、`打开工作台.exe`。
 - `ai_client.chat()` 的结果里还有 `"raw"`（Claude 的 `"blocks"`，思考块和签名原样回放）；往历史里加消息用 `ai_client.append_*`，保证历史格式对。
 
 ### wp.connect.ai_client（AI 引擎那一块实现）

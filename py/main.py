@@ -1,5 +1,5 @@
 """
-Workpanel 工作台（Python 版）的入口。双击源代码最外层的「打开新版工作台.bat」会用 pythonw 运行它。
+Workpanel 工作台的入口。双击源代码最外层的「打开工作台.bat」会用 pythonw 运行它。
 
 它只做三件事：找到界面库（PySide6，装在 %USERPROFILE%\\.workpanel\\py-packages）、开 Qt、交给内核（wp/kernel.py）。
 改了 wp 下面的代码不用重开：内核每半秒看一次，改了就重新载入，出错就显示在面板上。

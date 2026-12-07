@@ -207,7 +207,7 @@ def fenced_folders(k):
     return found
 
 
-LAUNCHERS = ("打开新版工作台.bat", "打开工作台.bat")      # 本机用的；分享包里的（见 wp/core/share.py）
+LAUNCHERS = ("打开工作台.bat", "打开新版工作台.bat")      # 现在的名字（本机、分享包里都是它，见 wp/core/share.py）；以前的名字
 
 
 def launcher_files():
