@@ -1,0 +1,339 @@
+"""
+自测：「思考程度」（2026-12-16 加的）：Claude Code、Codex，和各家普通 API。
+
+用真的 claude.exe、codex.exe 连到本机的模拟模型（tools\\mock_server.py，只用 18888 端口），不用登录、不花额度，
+直接看它们发出去的请求里带的是哪一档：
+· 没选：工作台什么都不加（Claude Code 的“环境变量”里自己写了的照用）；选了：就是选的那一档，盖过环境变量里写的；
+· 普通 API：每个模型只给它真正有的档位，参数按那一家的写法发；没有档位的什么都不发；对方不认时说清楚去哪里改；
+· DeepSeek：带工具的请求要把思考内容带回去（这里有一个照它官方文档来的小假服务：缺了就回 400。真的服务 2026-12-16 实测没这么严）；
+· 设置页：只列这个模型有的档位，没有的说明原因；选了就存、列表第二行写出来；写错的值当没选。
+找不到哪个程序就跳过哪一段（WORKPANEL_CLAUDE_EXE、WORKPANEL_CODEX_EXE 可以指定）。
+
+    python py/tests/test_effort.py
+"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1]
+REPO = SRC.parent
+DEPS = Path(os.environ.get("WORKPANEL_PY_PACKAGES") or Path.home() / ".workpanel" / "py-packages")
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+work = Path(tempfile.mkdtemp(prefix="wp-effort-"))
+os.environ["WORKPANEL_PY_DATA"] = str(work / "data")
+sys.path[:0] = [str(SRC), str(DEPS)]
+PORT = 18888
+
+from PySide6 import QtWidgets  # noqa: E402
+
+app = QtWidgets.QApplication([])
+from wp import kernel  # noqa: E402
+from wp.agents import runner  # noqa: E402
+from wp.connect import ai_client, codex, effort as efforts, model_catalog  # noqa: E402
+from wp.core import model, secret, store  # noqa: E402
+
+passed = failed = 0
+
+
+def check(ok, what):
+    global passed, failed
+    print(("PASS  " if ok else "FAIL  ") + what, flush=True)
+    if ok:
+        passed += 1
+    else:
+        failed += 1
+
+
+def pump(seconds=0.1):
+    end = time.time() + seconds
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+def wait_port(port, timeout=10):
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            with socket.create_connection(("127.0.0.1", port), 0.3):
+                return True
+        except OSError:
+            time.sleep(0.1)
+    return False
+
+
+def first_file(*cands):
+    return next((str(x) for x in cands if x and Path(x).is_file()), "")
+
+
+log = work / "ai.log"
+mock = subprocess.Popen([sys.executable, str(REPO / "tools" / "mock_server.py"), str(PORT), str(log)],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000 if os.name == "nt" else 0)
+
+
+def bodies():
+    if not log.exists():
+        return []
+    return [json.loads(x).get("body") or {} for x in log.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+try:
+    check(wait_port(PORT), "setup: the mock AI is listening")
+    k = kernel.Kernel(app)
+    store.load(k)
+    c = model.cfg(k)
+    k.runtime["auto_answer"] = lambda title, text, buttons: buttons[0]
+
+    # ───────── 1. 档位的取法 ─────────
+    val = efforts.value
+    check(val({"Protocol": "codex", "Effort": "high"}) == "high" and val({"Protocol": "claude-code", "Effort": "MAX"}) == "max",
+          "effort: Codex and Claude Code have all five")
+    check(val({"Protocol": "acp", "Effort": "high"}) == "" and val({"Protocol": "codex", "Effort": "ultra"}) == ""
+          and val({"Protocol": "codex"}) == "" and val(None) == "", "effort: external agents, unknown levels and no choice mean “leave it alone”")
+
+    def api(url, name, protocol="openai", **more):
+        return dict({"Protocol": protocol, "BaseUrl": url, "Model": name}, **more)
+    DS, ZAI, KIMI, ARK = "https://api.deepseek.com", "https://api.z.ai/api/paas/v4", "https://api.moonshot.cn/v1", "https://ark.cn-beijing.volces.com/api/v3"
+    QWEN, SF, OAI = "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://api.siliconflow.cn/v1", "https://api.openai.com/v1"
+    three, five = ("low", "high", "max"), ("low", "medium", "high", "xhigh", "max")
+    expected = [(DS, "deepseek-flash", three), (DS, "deepseek-v4-pro", three), (ZAI, "glm-5.4", three), (ZAI, "glm-5.3-flash", three), (ZAI, "glm-5.2", ("high", "max")),
+                (ZAI, "glm-5.1", ()), (ZAI, "glm-4.7", ()), (KIMI, "kimi-k3.1-pro", three), (KIMI, "kimi-k2.6", ()),
+                (ARK, "doubao-seed-2-1-pro-260915", ("low", "medium", "high")), (ARK, "dola-seed-2-1-turbo-260628", ("low", "medium", "high")),
+                (ARK, "doubao-seed-2-2-turbo-261215", three), (ARK, "doubao-seed-1-6-250615", ()), ("https://api.minimax.cn/v1", "MiniMax-M3", ()),
+                ("https://api.minimax.cn/v1", "MiniMax-M3.1-Flash", five), (QWEN, "qwen4-max", ("low", "high", "xhigh")),
+                (QWEN, "qwen3.8-max", ("low", "medium", "xhigh")), (QWEN, "qwen3.7-plus", ()), (QWEN, "kimi/kimi-k3.1-pro", ()),
+                (SF, "Pro/deepseek-ai/DeepSeek-R1", ()), (SF, "deepseek-ai/DeepSeek-V4-Flash", ("high", "max")), (OAI, "gpt-6.2-astra", five),
+                (OAI, "gpt-5.4", ("low", "medium", "high", "xhigh")), (OAI, "gpt-4.1", ()), (OAI, "o3", ("low", "medium", "high")),
+                ("http://127.0.0.1:11434/v1", "somebody-else-7b", five)]
+    wrong = [(n, efforts.rule(api(u, n)).levels) for u, n, want in expected if efforts.rule(api(u, n)).levels != want]
+    check(not wrong, f"api: each model offers just the levels it really has ({len(expected)} checked; wrong: {wrong})")
+    check(all(efforts.rule(api(u, n)).why for u, n, want in expected if not want), "api: a model without levels says why")
+    claude = lambda n: efforts.rule(api("https://api.anthropic.com", n, "anthropic")).levels      # noqa: E731
+    check(claude("claude-opus-5-5") == five and claude("claude-opus-4-6") == ("low", "medium", "high", "max") and claude("claude-haiku-4-5") == ()
+          and claude("claude-haiku-5-5") == five and claude("claude-opus-4-5") == ("low", "medium", "high"), "api: Claude's levels follow the model too")
+    check(val(api(ZAI, "glm-5.4", Effort="medium")) == "high" and val(api(ZAI, "glm-5.4", Effort="xhigh")) == "max"
+          and val(api(QWEN, "qwen4-max", Effort="max")) == "xhigh" and val(api(ZAI, "glm-5.1", Effort="high")) == "",
+          "api: a level the model lacks becomes the next one up; none at all sends nothing")
+
+    # 请求里怎么写
+    one = [{"role": "user", "content": "hi"}]
+    body = ai_client._build_openai(api(DS, "deepseek-flash", Effort="max"), DS, "", one, None)[2]
+    check(body.get("reasoning_effort") == "max" and "output_config" not in body, "api: OpenAI-style services get reasoning_effort")
+    check("reasoning_effort" not in ai_client._build_openai(api(DS, "deepseek-flash"), DS, "", one, None)[2], "api: nothing chosen, nothing sent")
+    AN = "https://api.anthropic.com"
+    body = ai_client._build_claude(api(AN, "claude-opus-4-8", "anthropic", Effort="xhigh"), AN, "", one, None)[2]
+    check(body.get("output_config") == {"effort": "xhigh"} and body.get("thinking") == {"type": "adaptive"} and "reasoning_effort" not in body,
+          "api: Claude gets output_config.effort, with thinking on (4.8 does not think unless told to)")
+    body = ai_client._build_claude(api(AN, "claude-opus-5-5", "anthropic"), AN, "", one, None)[2]
+    check("output_config" not in body and "thinking" not in body, "api: …and an untouched Claude request is as before")
+    said = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "c"},
+            {"role": "assistant", "content": "d", "reasoning": "why d"}, {"role": "user", "content": "e"}]
+    tool = [{"name": "t", "description": "", "parameters": {"type": "object", "properties": {}}}]
+    replayed = lambda url, name, tools_: [m.get("reasoning_content", "-") for m in        # noqa: E731
+                                          ai_client._build_openai(api(url, name), url, "", said, tools_)[2]["messages"] if m["role"] == "assistant"]
+    check(replayed(DS, "deepseek-flash", tool) == ["", "why d"] and replayed(DS, "deepseek-flash", None) == ["-", "-"],
+          "api: DeepSeek with tools gets the thinking back on every answer (empty where there is none)")
+    check(replayed(KIMI, "kimi-k3.1-pro", tool) == ["-", "why d"] and replayed(ZAI, "glm-5.4", tool) == ["-", "why d"]
+          and replayed(OAI, "gpt-6.2-astra", tool) == ["-", "-"] and replayed("http://127.0.0.1:1/v1", "x", tool) == ["-", "-"],
+          "api: Kimi and GLM get what there is; services that never asked for it get nothing")
+    check(not any("reasoning" in m for m in ai_client._build_openai(api(OAI, "x"), OAI, "", said, tool)[2]["messages"]), "api: the internal field never leaves the app")
+
+    def ask(agent, text):
+        """让它回一句，返回这一句引出的请求。"""
+        before = len(bodies())
+        runner.send(k, agent["Id"], text)
+        end = time.time() + 120
+        pump(0.5)
+        while time.time() < end and model.is_busy(k, agent["Id"]):
+            pump(0.1)
+        pump(0.3)
+        return [b for b in bodies()[before:] if text in json.dumps(b, ensure_ascii=False)]
+
+    # ───────── 照 DeepSeek 官方规矩来的小假服务：真的跑一轮“想 → 用工具 → 再想 → 回答”，再聊一轮 ─────────
+    import http.server
+    import threading
+    seen, refuse = [], []
+
+    class DeepSeek(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            missing = body.get("tools") and [m for m in body["messages"] if m["role"] == "assistant" and "reasoning_content" not in m]
+            if missing or refuse:
+                text = "The `reasoning_content` in the thinking mode must be passed back to the API." if missing else "unknown variant for reasoning_effort"
+                data = json.dumps({"error": {"message": text}}).encode()
+                self.send_response(400)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            fresh = body["messages"][-1]["role"] == "user" and "USE-TOOL" in json.dumps(body["messages"][-1])
+            deltas = [{"reasoning_content": "想了" + ("要查" if fresh else "好了")}]
+            deltas.append({"tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {"name": "knowledge_read", "arguments": "{}"}}]}
+                          if fresh else {"content": "答完了"})
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for d in deltas:
+                self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": d}]}) + "\n\n").encode())
+            self.wfile.write(("data: " + json.dumps({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if fresh else "stop"}]})
+                              + "\n\ndata: [DONE]\n\n").encode())
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), DeepSeek)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    real_host = efforts.host_of
+    efforts.host_of = lambda ai_: "api.deepseek.com"
+    try:
+        ai = model.new_ai("DeepSeek")
+        ai.update({"BaseUrl": f"http://127.0.0.1:{server.server_port}", "Model": "deepseek-flash", "Effort": "max"})
+        secret.put(ai, "ApiKey", "sk-test-not-real")
+        ds = model.new_agent("深度", AiId=ai["Id"])
+        c["Ais"].append(ai)
+        c["Agents"].append(ds)
+
+        def say(text):
+            runner.send(k, ds["Id"], text)
+            end = time.time() + 30
+            pump(0.3)
+            while time.time() < end and model.is_busy(k, ds["Id"]):
+                pump(0.05)
+            pump(0.2)
+            return ds["Messages"][-1]
+        first, second = say("USE-TOOL 查一下"), say("再说一句")
+        check(first.get("Content") == "答完了" and second.get("Content") == "答完了" and not any(m.get("IsError") for m in ds["Messages"]),
+              f"deepseek: thinking, using a tool and talking on works by its own rules ({second.get('Content')!r})")
+        check(len(seen) == 3 and all(b.get("reasoning_effort") == "max" for b in seen), f"deepseek: every request of the turn carries the level ({len(seen)} requests)")
+        check([m.get("reasoning_content") for m in seen[1]["messages"] if m["role"] == "assistant"] == ["想了要查"], "deepseek: the thinking before the tool call goes back word for word")
+        refuse.append(1)
+        bad = say("这次它不认")
+        check("思考程度" in bad.get("Content", "") and "改回「默认」" in bad.get("Content", ""), f"api: when a service rejects the level, the error says what to change ({bad.get('Content', '')[-60:]!r})")
+    finally:
+        efforts.host_of = real_host
+        server.shutdown()
+
+    # ───────── 2. 真的 Codex ─────────
+    exe = first_file(os.environ.get("WORKPANEL_CODEX_EXE"), codex.locate(k, {"Protocol": "codex"}))
+    if not exe:
+        print("SKIP  找不到 codex.exe")
+    else:
+        provider = (f'model_providers.mock={{name="mock",base_url="http://127.0.0.1:{PORT}/v1",'
+                    'wire_api="responses",requires_openai_auth=false}')
+        ai = {"Id": "cx", "Name": "Codex", "Protocol": "codex", "Command": exe, "Enabled": True, "SupportsTools": True,
+              "Model": os.environ.get("WORKPANEL_CODEX_TEST_MODEL") or "gpt-6.2-sol", "Args": ["-c", 'model_provider="mock"', "-c", provider]}
+        agent = model.new_agent("扣得克斯", AiId="cx")
+        c["Ais"].append(ai)
+        c["Agents"].append(agent)
+        effort = lambda found: [(b.get("reasoning") or {}).get("effort") for b in found]      # noqa: E731
+        base = effort(ask(agent, "EFFORT-CX-NONE"))
+        print("      codex, nothing chosen:", base)
+        check(base and "xhigh" not in base, f"codex: nothing chosen → the model's own default ({base})")
+        for level in ("xhigh", "low", "max"):
+            ai["Effort"] = level
+            got = effort(ask(agent, f"EFFORT-CX-{level}"))
+            check(got and all(x == level for x in got), f"codex: “{level}” is what it asks the model for ({got})")
+        ai["Effort"] = ""
+        got = effort(ask(agent, "EFFORT-CX-BACK"))
+        check(got == base, f"codex: back to nothing chosen → the default again ({got})")
+
+    # ───────── 3. 真的 Claude Code ─────────
+    exe = first_file(os.environ.get("WORKPANEL_CLAUDE_EXE"), REPO / "py-data" / "claude-code" / "claude.exe", shutil.which("claude"))
+    if not exe:
+        print("SKIP  找不到 claude.exe")
+    else:
+        base_env = f"CLAUDE_CONFIG_DIR={work / 'cc-config'}\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"
+        ai = {"Id": "cc", "Name": "Claude Code", "Protocol": "claude-code", "PlanMode": True, "Command": exe, "Enabled": True,
+              "SupportsTools": True, "BaseUrl": f"http://127.0.0.1:{PORT}", "Model": "claude-opus-5-5"}
+        secret.put(ai, "Env", base_env)
+        secret.put(ai, "ApiKey", "sk-test-not-real")
+        agent = model.new_agent("克劳德", AiId="cc")
+        c["Ais"].append(ai)
+        c["Agents"].append(agent)
+        effort = lambda found: [(b.get("output_config") or {}).get("effort") for b in found]      # noqa: E731
+        base = effort(ask(agent, "EFFORT-CC-NONE"))
+        print("      claude code, nothing chosen:", base)
+        check(bool(base), f"claude code: it answers with nothing chosen ({base})")
+        for level in ("low", "xhigh", "max"):
+            ai["Effort"] = level
+            got = effort(ask(agent, f"EFFORT-CC-{level}"))
+            check(got and all(x == level for x in got), f"claude code: “{level}” is what it asks the model for ({got})")
+        ai["Effort"] = ""
+        secret.put(ai, "Env", base_env + "\nCLAUDE_CODE_EFFORT_LEVEL=high")
+        got = effort(ask(agent, "EFFORT-CC-ENV"))
+        check(got and all(x == "high" for x in got) and got != base, f"claude code: nothing chosen → the level in its environment box still counts ({got})")
+        ai["Effort"] = "low"
+        got = effort(ask(agent, "EFFORT-CC-OVER"))
+        check(got and all(x == "low" for x in got), f"claude code: a chosen level wins over the environment box ({got})")
+
+    # ───────── 4. 设置页 ─────────
+    from wp.ui.settings import ais  # noqa: E402
+    cx = {"Id": "s1", "Name": "甲", "Protocol": "codex", "Model": "gpt-6.2-sol", "Enabled": True}
+    cc = {"Id": "s2", "Name": "乙", "Protocol": "claude-code", "Enabled": True, "Effort": "high"}
+    plain = model.new_ai("丙")
+    plain.update({"BaseUrl": "https://api.deepseek.com", "Model": "deepseek-flash"})
+    c["Ais"][:] = [cx, cc, plain]
+    view = ais.AisView(k)
+    view.resize(1100, 900)
+    view.show()
+    pump(0.3)
+    box, row, note = view.effort_box, view.effort_row, view.effort_note
+    view.select(cx)
+    check(not row.isHidden() and box.currentData() == "" and [box.itemData(i) for i in range(box.count())] == ["", "low", "medium", "high", "xhigh", "max"],
+          "settings: Codex has 思考程度, on 默认 until you choose")
+    check("默认不一样" in note.text(), "settings: the note says the models' defaults differ")
+    box.setCurrentIndex(box.findData("xhigh"))
+    pump(0.5)
+    check(cx.get("Effort") == "xhigh" and "思考：很高" in ais.summary(cx) and "gpt-6.2-sol" in ais.summary(cx), f"settings: choosing one saves it and the list shows it ({ais.summary(cx)})")
+    view.select(cc)
+    check(not row.isHidden() and box.currentData() == "high" and cx.get("Effort") == "xhigh", "settings: each AI has its own; switching does not mix them up")
+    view.claude_env.setPlainText("CLAUDE_CODE_EFFORT_LEVEL=low")
+    box.setCurrentIndex(0)
+    pump(0.2)
+    check(cc.get("Effort") == "" and "CLAUDE_CODE_EFFORT_LEVEL=low" in note.text(), "settings: with 默认, the note points at the level in the environment box")
+    view.select(plain)
+    listed = lambda: [box.itemData(i) for i in range(box.count())]      # noqa: E731
+    check(not row.isHidden() and not box.isHidden() and listed() == ["", "low", "high", "max"] and "用的是「高」" in note.text(),
+          f"settings: DeepSeek lists just its three, and says what 默认 is ({listed()})")
+    box.setCurrentIndex(box.findData("max"))
+    pump(0.2)
+    check(plain.get("Effort") == "max" and ais.summary(plain) == "deepseek-flash · 思考：最高", f"settings: …and the list shows the choice ({ais.summary(plain)})")
+    view.model_box.setText("glm-5.1")
+    check(box.isHidden() and not row.isHidden() and "没有档位" in note.text() and ais.summary(plain) == "glm-5.1", "settings: a model without levels says so instead")
+    view.model_box.setText("qwen4-max")
+    check(listed() == ["", "low", "high", "xhigh"] and box.currentData() == "xhigh", "settings: another model, another list; the choice moves to its nearest level")
+    glm = {"Id": "s4", "Name": "丁", "Protocol": "claude-code", "PlanMode": True, "BaseUrl": "https://api.z.ai/api/anthropic", "Model": "glm-5.4[1m]", "Enabled": True}
+    c["Ais"].append(glm)
+    view.select(glm)
+    check(listed() == ["", "low", "high", "max"] and "智谱对写代码推荐「最高」" in note.text(), "settings: GLM through Claude Code shows GLM's three and what it recommends")
+    ext = {"Id": "s5", "Name": "戊", "Protocol": "acp", "Command": "x", "Enabled": True}
+    c["Ais"].append(ext)
+    view.select(ext)
+    check(row.isHidden(), "settings: an external agent has no such row")
+    saved = json.loads((Path(store.data_dir()) / "config.json").read_text(encoding="utf-8")) if not store.save(k) else {}
+    check(next(a for a in saved["Ais"] if a["Id"] == "s1").get("Effort") == "xhigh", "settings: it is in config.json")
+
+    real = codex.models
+    codex.models = lambda k_, ai_, cancel=None: [{"id": "m1", "name": "M One", "description": "", "default": True, "effort": "low"},
+                                                 {"id": "m2", "name": "m2", "description": "", "default": False, "effort": ""}]
+    try:
+        found = model_catalog.fetch(k, cx)["models"]
+    finally:
+        codex.models = real
+    check(found[0]["Label"] == "M One（默认） · 不选思考程度时是「低」" and found[1]["Label"] == "", f"settings: the model list says each model's own default ({found[0]['Label']})")
+
+    print("errors:", [(e.get("where"), e.get("head")) for e in k.errors])
+    check(not k.errors, "no errors were reported")
+finally:
+    mock.kill()
+    mock.wait(5)
+    shutil.rmtree(work, ignore_errors=True)
+
+print(f"passed: {passed}  failed: {failed}")
+sys.exit(1 if failed else 0)

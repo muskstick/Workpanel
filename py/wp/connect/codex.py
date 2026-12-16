@@ -34,7 +34,7 @@ import time
 from concurrent.futures import CancelledError
 from pathlib import Path
 
-from wp.connect import fence, proxy_env, steering, stdio_pipe
+from wp.connect import effort, fence, proxy_env, steering, stdio_pipe
 from wp.core import model, secret, store
 
 NOT_FOUND = ("在这台电脑上没有找到 Codex 程序。请先安装 OpenAI 的 Codex（桌面版或命令行版都行），"
@@ -608,7 +608,10 @@ class _Turn:
         self.error = None
         self.streamed = False
         self.too_many = False
-        result = self.rpc.call("turn/start", {"threadId": self.thread_id, "input": items}, cancel=None)
+        params = {"threadId": self.thread_id, "input": items}
+        if effort.value(self.ai):
+            params["effort"] = effort.value(self.ai)        # 用户在「AI 接入」里选的思考程度；没选就用模型自己的默认
+        result = self.rpc.call("turn/start", params, cancel=None)
         turn = (result or {}).get("turn") or {}
         self.turn_id = s_(turn.get("id")) or self.turn_id
 
@@ -837,7 +840,8 @@ def models(k, ai, cancel=None):
             for m in page.get("data") or []:
                 if isinstance(m, dict) and not m.get("hidden"):
                     out.append({"id": s_(m.get("model")) or s_(m.get("id")), "name": s_(m.get("displayName")),
-                                "description": s_(m.get("description")), "default": bool(m.get("isDefault"))})
+                                "description": s_(m.get("description")), "default": bool(m.get("isDefault")),
+                                "effort": s_(m.get("defaultReasoningEffort"))})        # 不选思考程度时它用哪一档
             cursor = page.get("nextCursor")
             if not cursor:
                 break

@@ -88,8 +88,11 @@ def fetch(k, ai, cancel=None):
             found = codex.models(k, ai, cancel)
         except Exception as e:
             raise CatalogError(str(e) or "Codex 没有给出模型列表。")
-        return {"models": [info(m["id"], None, (m["name"] if m["name"] != m["id"] else "") + ("（默认）" if m["default"] else ""))
-                           for m in found if m["id"]],
+        def label(m):
+            text = (m["name"] if m["name"] != m["id"] else "") + ("（默认）" if m["default"] else "")
+            effort = f"不选思考程度时是「{model.effort_label(m['effort'])}」" if m.get("effort") else ""
+            return " · ".join(x for x in (text, effort) if x)
+        return {"models": [info(m["id"], None, label(m)) for m in found if m["id"]],
                 "note": "这是 Codex 告诉工作台、你的 ChatGPT 账号现在能用的模型（只是查询，不花额度）。模型名称留空就用 Codex 的默认。",
                 "from_service": True}
     if model.is_external(ai) and not _is_plan(ai):

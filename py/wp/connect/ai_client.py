@@ -15,18 +15,19 @@ start_messages 建立开头，每轮之后用 append_assistant / append_tool_res
 """
 import copy
 import json
+import re
 import threading
 import uuid
 from urllib.parse import urlsplit
 
-from wp.connect import net, presets
+from wp.connect import effort, net, presets
 from wp.core import model, secret
 
 ANTHROPIC_VERSION = "2026-10-21"
 
 # 支持“自适应思考”的 Claude 模型（取自官方文档列出的那几代）。要显示思考过程时，对这些模型请求“思考摘要”。
-ADAPTIVE_THINKING = ("claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
-                     "claude-opus-4-6", "claude-sonnet-4-6")
+ADAPTIVE_THINKING = ("claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5", "claude-opus-4-8",
+                     "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6")
 
 # 直连官方接口时开启“服务端回退”的模型：被安全分类器拒绝时由服务端在同一次调用里换用备用模型重试。
 FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
@@ -228,7 +229,8 @@ def _claude_part(x):
     return copy.deepcopy(x)
 
 
-def _openai_messages(messages):
+def _openai_messages(messages, replay=""):
+    """replay：以前的回答要不要带上思考内容（reasoning_content），见 effort.replay。"""
     out = []
     for m in messages:
         role = m.get("role")
@@ -243,6 +245,8 @@ def _openai_messages(messages):
                               "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}})
             if calls:
                 item["tool_calls"] = calls
+            if replay == "all" or (replay and m.get("reasoning")):
+                item["reasoning_content"] = m.get("reasoning") or ""
             out.append(item)
         else:
             content = m.get("content")
@@ -344,7 +348,12 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
             status = resp.status_code
             # 分“国内版 / 国际版”的服务，密钥被拒绝最常见的原因是版本没对上
             region = presets.wrong_region_hint(base_url) if status in (401, 403) else ""
-            raise AiError(f"HTTP {status} {describe_status(status)}：{shorten(extract_error(err))}{region}")
+            said = extract_error(err)
+            # 选了思考程度、对方又说不认：告诉用户改哪里（不悄悄去掉再试，免得以为选的那一档生效了）
+            picky = ("（可能是「思考程度」引起的：到「设置 → AI 接入」把它改回「默认」再试）"
+                     if status in (400, 422) and effort.value(ai) and "reasoning_content" not in (said or "")
+                     and re.search("effort|reasoning|thinking", said or "", re.I) else "")
+            raise AiError(f"HTTP {status} {describe_status(status)}：{shorten(said)}{region}{picky}")
 
         stream = _ClaudeStream() if claude else _OpenAiStream()
         done = threading.Event()
@@ -428,8 +437,9 @@ def _tool_defs(tools):
 
 def _build_openai(ai, base_url, system, messages, tools):
     url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
-    lst = ([{"role": "system", "content": system}] if system else []) + _openai_messages(messages)
+    lst = ([{"role": "system", "content": system}] if system else []) + _openai_messages(messages, effort.replay(ai, _tool_defs(tools)))
     body = {"model": (ai.get("Model") or "").strip(), "stream": True, "messages": lst}
+    effort.apply(ai, body, claude=False)
     if ai.get("Temperature") is not None:
         body["temperature"] = ai["Temperature"]
     if (ai.get("MaxTokens") or 0) > 0:
@@ -586,6 +596,8 @@ class _OpenAiStream:
             raw_calls.append({"id": call["id"], "type": "function",
                               "function": {"name": name, "arguments": raw_args if args is not None else "{}"}})
         raw = {"role": "assistant", "content": text}
+        if self.thought:
+            raw["reasoning"] = "".join(self.thought)        # 有的服务要求带回去（见 effort.replay）；不要求的不发
         if raw_calls:
             raw["tool_calls"] = raw_calls
             if stop in ("", "end_turn"):
@@ -618,6 +630,8 @@ def _build_claude(ai, base_url, system, messages, tools, want_thinking=False):
     # 用户想看思考过程：请模型把思考的摘要也发回来（只对官方地址和支持的模型这样做）
     if want_thinking and official and supports_adaptive_thinking(name):
         body["thinking"] = {"type": "adaptive", "display": "summarized"}
+    if effort.apply(ai, body, claude=True) and official and supports_adaptive_thinking(name):
+        body.setdefault("thinking", {"type": "adaptive"})       # 4.6～4.8 不写这一项就不思考，光选档位没用
     defs = _tool_defs(tools)
     if defs:
         array = []

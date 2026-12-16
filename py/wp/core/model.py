@@ -276,6 +276,15 @@ def is_codex(ai) -> bool:
     return (ai or {}).get("Protocol") == "codex"
 
 
+# 思考程度（2026-12-16，存在 AI 接入的 "Effort"，空着 = 用模型自己的默认）：所有的档位。哪个模型有哪几档、怎么发给它，见 wp.connect.effort。
+# Codex 还有 ultra（让 Codex 自己再派子任务）和 persistent（长时间挂着干）：工作台里派活走 AI 团队，所以不放。
+EFFORTS = (("low", "低"), ("medium", "中"), ("high", "高"), ("xhigh", "很高"), ("max", "最高"))
+
+
+def effort_label(value) -> str:
+    return dict(EFFORTS).get(value or "", value or "")
+
+
 def is_external(ai) -> bool:
     """自己会动手干活的外部程序（外部智能体、Claude Code），不是单纯的模型接口。"""
     return (ai or {}).get("Protocol") in ("acp", "claude-code")

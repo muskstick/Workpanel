@@ -293,7 +293,7 @@ try:
     err = next((m for m in msgs if m.get("IsError")), {})
     check("登录 ChatGPT 账号" in err.get("Content", ""), f"not logged in: the chat says how to log in ({err.get('Content', '')[:60]!r})")
     from wp.ui.settings import ais  # noqa: E402
-    check(ais.problem(k, ai_cx) == "" and ais.summary(ai_cx).startswith("Codex · 用 ChatGPT 账号登录"),
+    check(ais.problem(k, ai_cx) == "" and ais.summary(ai_cx) == f"Codex · {MODEL} · 用 ChatGPT 账号登录",
           "settings: a found Codex has no problem; the list line says ChatGPT account")
     check("找不到" in ais.problem(k, dict(ai_cx, Command=str(work / "nope.exe"))), "settings: a wrong program path is reported")
     from wp.connect import presets  # noqa: E402

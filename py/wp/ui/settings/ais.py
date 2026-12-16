@@ -7,6 +7,7 @@
 - 外部智能体（acp）：启动命令、参数、环境变量（加密保存）；
 - Claude Code：用 Claude 账号登录，或者用别家的套餐（PlanMode）；程序的位置（留空自动找）和它是哪一份
   （OwnClaudeBtn：放进工作台里 / 检查更新）；「登录 Claude 账号…」；环境变量；
+- 「思考程度」（EffortBox，存在 "Effort"）：只列这个模型真正有的档位，没有的说明原因（见 wp.connect.effort）；列表第二行也写出来；
 - 每个 AI 单独的代理（加密保存），下面一行说明填的是什么；
 - 测试连接、设为默认、解除绑定。
 
@@ -23,6 +24,7 @@ import urllib.parse
 import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from wp.connect import effort
 from wp.core import model, secret, store
 from wp.ui import dialogs, theme
 from wp.ui.widgets import pickers
@@ -191,15 +193,17 @@ def summary(ai):
     """列表里显示的第二行：普通 AI 显示模型名，外部智能体显示启动命令。"""
     protocol = ai.get("Protocol") or "openai"
     m = (ai.get("Model") or "").strip()
+    if effort.value(ai):
+        m += (" · " if m else "") + "思考：" + model.effort_label(effort.value(ai))
     if protocol == "claude-code" and ai.get("PlanMode"):
         return "Claude Code · 套餐 " + (host_of(ai.get("BaseUrl")) or "（还没填地址）") + (" · " + m if m else "")
     if protocol == "claude-code":
-        return "Claude Code · 用 Claude 账号登录" + (" · " + m if m else "")
+        return "Claude Code · " + (m + " · " if m else "") + "用 Claude 账号登录"
     if protocol == "codex":
-        return "Codex · 用 ChatGPT 账号登录" + (" · " + m if m else "")
+        return "Codex · " + (m + " · " if m else "") + "用 ChatGPT 账号登录"
     if protocol == "acp":
         return ("外部智能体 · " + (ai.get("Command") or "") + " " + " ".join(ai.get("Args") or [])).strip()
-    return ai.get("Model") or ""
+    return m
 
 
 def refresh_default(k):
@@ -692,7 +696,7 @@ class AisView(QtWidgets.QWidget):
         mr = QtWidgets.QHBoxLayout()
         self.model_box = QtWidgets.QLineEdit()
         self.model_box.setObjectName("ModelBox")
-        self.model_box.textChanged.connect(lambda t: self._set("Model", t))
+        self.model_box.textChanged.connect(lambda t: (self._set("Model", t), self.refresh_efforts()))
         mr.addWidget(self.model_box, 1)
         self.fetch_btn = QtWidgets.QPushButton("获取最新模型")
         self.fetch_btn.setObjectName("FetchModelsBtn")
@@ -738,6 +742,20 @@ class AisView(QtWidgets.QWidget):
         mp.addWidget(self.model_chooser)
         self.model_panel.hide()
         cn.addWidget(self.model_panel)
+        # 思考程度：存在 "Effort"，空 = 用模型自己的默认；有哪几档看是什么模型（effort.rule），换了模型、地址就重新列
+        self.effort_row = QtWidgets.QWidget()
+        ef = QtWidgets.QVBoxLayout(self.effort_row)
+        ef.setContentsMargins(0, 0, 0, 0)
+        ef.addWidget(_label("思考程度（越高想得越久、越仔细，也越慢、越费额度）", "EffortLabel"))
+        self.effort_box = QtWidgets.QComboBox()
+        self.effort_box.setObjectName("EffortBox")
+        self.effort_box.setAccessibleName("思考程度")
+        self.effort_box.currentIndexChanged.connect(self._effort_picked)
+        ef.addWidget(self.effort_box)
+        self.effort_note = _note(name="EffortNote")
+        ef.addWidget(self.effort_note)
+        self.effort_row.hide()
+        cn.addWidget(self.effort_row)
         lay.addWidget(self.conn_panel)
         self.fetched = []
 
@@ -754,6 +772,7 @@ class AisView(QtWidgets.QWidget):
         self.claude_env.setFont(QtGui.QFont(theme.MONO, 9))
         self.claude_env.setFixedHeight(70)
         self.claude_env.textChanged.connect(lambda: self._set_secret("Env", self.claude_env.toPlainText()))
+        self.claude_env.textChanged.connect(self.update_effort_note)        # 里面可能写着 CLAUDE_CODE_EFFORT_LEVEL
         ce.addWidget(self.claude_env)
         ce.addWidget(_note("它用自己的工具读写文件、运行命令，但能用哪些工具、能碰哪个文件夹，由「AI 团队」里每个主体的权限决定，默认什么都不能碰。"
                            "它在这里不能联网搜索，也用不了工作台的“看会话”“给下级派活”这些功能。"))
@@ -1111,6 +1130,7 @@ class AisView(QtWidgets.QWidget):
     def _base_url_changed(self, text):
         self._set("BaseUrl", text)
         self.update_region_note()
+        self.refresh_efforts()          # 同一个模型在不同平台上档位可能不一样
 
     def _proxy_changed(self, text):
         self._set_secret("Proxy", text)
@@ -1155,10 +1175,63 @@ class AisView(QtWidgets.QWidget):
         self.claude_env_label.setText(
             "环境变量（一行一个：名称=值。从预设填入的是服务商文档里推荐给 Claude Code 的设置，可以改；需要代理时加一行 HTTPS_PROXY=…。会加密保存）"
             if plan else "环境变量（选填，一行一个：名称=值。比如需要代理时填 HTTPS_PROXY=…。会加密保存）")
+        self.refresh_efforts()
         self.update_region_note()
         self.update_claude_where()
         self.update_codex_where()
         self.update_proxy_note()
+
+    def refresh_efforts(self):
+        """按现在的接入方式、地址、模型重新列档位；这个模型没有档位时只留一句说明。"""
+        ai = self.ai
+        if ai is None or self.loading:
+            return                      # 正在往表单里填：填完 show_panels 会再来一次
+        levels = effort.rule(ai).levels
+        self.effort_box.blockSignals(True)
+        self.effort_box.clear()
+        self.effort_box.addItem("默认（跟着模型自己的设置）", "")
+        for value in levels:
+            self.effort_box.addItem(f"{model.effort_label(value)}（{value}）", value)
+        self.effort_box.setCurrentIndex(max(0, self.effort_box.findData(effort.value(ai))))
+        self.effort_box.blockSignals(False)
+        self.effort_row.setVisible(ai.get("Protocol") != "acp")
+        self.effort_box.setVisible(bool(levels))
+        self.update_effort_note()
+
+    def _effort_picked(self, _index):
+        self._set("Effort", self.effort_box.currentData() or "")
+        self.update_effort_note()
+
+    def update_effort_note(self):
+        """“思考程度”下面的说明：没有档位时为什么；有的话，没选时到底按什么来。"""
+        ai = self.ai
+        if ai is None:
+            return
+        rule = effort.rule(ai)
+        if not rule.levels:
+            self.effort_note.setText(rule.why)
+            return
+        text = "下一次开口就按新的来，正在进行的这一轮不变。用这个 AI 的主体都一样；想让不同主体用不同的档，就多加一个 AI 接入。"
+        if rule.why:
+            text = rule.why + text
+        if effort.host_of(ai) == "api.openai.com" and not model.is_external(ai):
+            text = "OpenAI 的新模型（GPT-6 这一代）在这种接口上不能边思考边用工具，要让它干活请改用 Codex 接入。" + text
+        if not effort.value(ai):
+            own = ""
+            if model.is_claude_code(ai):
+                for line in self.claude_env.toPlainText().splitlines():
+                    key, eq, value = line.partition("=")
+                    if eq and key.strip().upper() == "CLAUDE_CODE_EFFORT_LEVEL":
+                        own = value.strip()
+            if own:
+                text = f"现在按下面“环境变量”里写的 CLAUDE_CODE_EFFORT_LEVEL={own} 来；在这里选一档就以这里为准。" + text
+            elif model.is_codex(ai):
+                text = "各个模型的默认不一样（点“获取最新模型”能看到，有的默认就是最低那档）。" + text
+            elif model.is_claude_code(ai) and ai.get("PlanMode") and "glm" in (ai.get("Model") or "").lower():
+                text = "不选时 Claude Code 让 GLM 用的是「高」；智谱对写代码推荐「最高」。" + text
+            elif rule.default and not model.is_external(ai):
+                text = f"不选时这个模型用的是「{model.effort_label(rule.default)}」。" + text
+        self.effort_note.setText(text)
 
     def update_proxy_note(self):
         """“代理”一栏下面的说明：平时讲怎么填；填得不对、或这种 AI 用不了这种代理时，用红字说出来。"""

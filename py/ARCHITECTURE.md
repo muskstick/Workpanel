@@ -224,6 +224,13 @@ Arch = {
 - `store.upgrade` 给每份设置补一次「栏目架构图」栏目（ProjectArchSectionAdded）。AI 的 arch_read / arch_change 多一个 project 参数；widget 也认栏目名（那个栏目里只有一张架构图时）。测试：tests/test_project_arch.py。
 - 系统提示里自动带上它所在项目（和它从外面接管的项目）的图：`panel_tools_arch.project_brief`（方框、说明、挂的资料——笔记截前 200 字、文件路径（在它工作目录里的标出来）、网址——和连线；超过 `PROJECT_CHARS` 先去掉资料，再多就截断）。只读、不补字段（在引擎线程上读）。`runner.system_prompt` / `context_for`、`claude_code.role_text` 都带；测试在 tests/test_knowledge.py（mock_server 的 ARCH-ECHO）。
 
+## 思考程度（2026-12-16）
+
+- 存在 AI 接入的 `Effort`（空 = 用模型自己的默认），全部档位是 `model.EFFORTS`（low / medium / high / xhigh / max）。**哪个模型有哪几档、参数怎么写只在 `wp/connect/effort.py` 里定**（照各家官方文档）：`rule(ai)` 给出档位、默认档、没有档位的原因；`value(ai)` 是真正要发的那一档（存着的档位这个模型没有时往上找最近的）。加新模型、新平台就改 `rule`。
+- 普通 API：OpenAI 兼容接口写 `reasoning_effort`，Claude 格式的接口写 `output_config.effort`（`effort.apply`）；没选就什么都不加。对方报 400 / 422 说不认时，报错后面提醒改回「默认」，不悄悄去掉再试。Codex：`turn/start` 的 `effort`（不放 ultra、persistent：派活走 AI 团队）。Claude Code：环境变量 `CLAUDE_CODE_EFFORT_LEVEL`（盖过“环境变量”一栏里写的；不用 `--effort`，旧版本不认识会直接退出）。
+- 思考内容带回去（`effort.replay`）：DeepSeek 官方文档要求带工具的请求里以前每一条回答都有 `reasoning_content`，说缺了会报 400（2026-12-16 实测 deepseek-flash 缺了也没报，仍照文档做）；Kimi、GLM 有就带上；别家不带。助手消息里存在 `reasoning` 这个内部字段里，不会直接发出去。
+- 设置页：`EffortBox`（ais.py 的 `refresh_efforts`）只列这个模型有的档位，没有的写明原因；换模型、地址、接入类型就重新列。测试：tests/test_effort.py（真的 claude.exe、codex.exe 连模拟模型看发出去的请求；DeepSeek 用照它规矩来的小假服务）。
+
 ## 知识点框架（2026-12-06 加的，C# 版没有）
 
 - 每个主体一份自己的知识点树，存在主体身上：`Knowledge`（`[{"Id","Title","Text","Time","Children":[...]}]`）、`KnowledgeTime`、`KnowledgeUndo`（`{"Nodes","What","Time"}`，大改前留的一份底）。清空会话不动它们。

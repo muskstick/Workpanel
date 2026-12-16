@@ -32,7 +32,7 @@ from concurrent.futures import CancelledError
 from pathlib import Path
 from urllib.parse import urlparse
 
-from wp.connect import claude_turn, confirm, fence, mcp, proxy_env, steering, stdio_pipe, tool_relay
+from wp.connect import claude_turn, confirm, effort, fence, mcp, proxy_env, steering, stdio_pipe, tool_relay
 from wp.core import model, secret, store
 
 NOT_FOUND = ("在这台电脑上没有找到 Claude Code 程序。请到「设置 → AI 接入」选中这个条目，点“下载到工作台里”，"
@@ -282,6 +282,9 @@ def apply_plan(ai, env):
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 
 
+EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"         # 用环境变量、不用 --effort：旧一点的版本不认识那个参数会直接退出
+
+
 def prepare_env(k, ai, exe, args):
     """启动它要用的环境变量（同 C# Prepare）。启动器是 .cmd/.bat 时先查参数里有没有会被 cmd.exe 再解释一遍的字符。"""
     if stdio_pipe.is_batch(exe) and any(ch in BATCH_UNSAFE for a in args for ch in str(a)):
@@ -303,6 +306,8 @@ def prepare_env(k, ai, exe, args):
     proxy_env.apply(k, ai, env, claude_code=True)     # 这个 AI 单独设了代理的话，交给 Claude Code
     for key, value in _env_pairs(ai).items():
         stdio_pipe.env_set(env, key, value)
+    if effort.value(ai):            # 选了思考程度就按选的（盖过“环境变量”里写的）；没选就按环境变量，再没有就是模型的默认
+        stdio_pipe.env_set(env, EFFORT_ENV, effort.value(ai))
     return env
 
 
