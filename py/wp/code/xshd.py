@@ -11,7 +11,8 @@
 - 颜色只看名字：名字归到配色里的一类（theme.category_of），粗体、斜体照规则里写的；没写颜色名的 Span 算字符串，
   没写颜色名的 <Begin>/<End> 算符号，没写颜色名的 Keywords 算关键字（同 C# 的 Painter）。
 
-正则用第三方的 regex 模块（支持 .NET 的 \\G、不定长的后顾、\\p{L}）；没有它就退回 Python 自带的 re，编不过的规则跳过。
+正则用第三方的 regex 模块（支持 .NET 的 \\G、不定长的后顾、\\p{L}）；没有它就用 netregex：照 .NET 的语法读规则，
+能写成 Python 自带的 re 的交给 re，\\G、不定长的后顾这些 re 做不到的由它自己照 .NET 的规矩匹配。
 找不到文件的几种（XML、HTML、PHP、Patch、VB、XmlDoc：C# 用的是 AvalonEdit 自带的）用 builtin_xshd 里自己写的简化版。
 
 结果（一行）：[(开始, 结束, (类, 粗体, 斜体)), ...]，后面的盖住前面的；粗体、斜体为 None 表示不改。
@@ -22,10 +23,10 @@ from pathlib import Path
 
 try:
     import regex as _rx
-except ImportError:         # 没有 regex 模块：用自带的 re，\G、不定长后顾这类规则会被跳过
+except ImportError:         # 没有 regex 模块：用 netregex（见上）
     _rx = None
 
-from wp.code import builtin_xshd, theme
+from wp.code import builtin_xshd, netregex, theme
 
 HL_DIR = Path(__file__).resolve().parents[3] / "Highlighting"
 NS = "{http://icsharpcode.net/sharpdevelop/syntaxdefinition/2008}"
@@ -145,23 +146,19 @@ def _bool_style(value):
     return value.strip().lower() in ("italic", "oblique")
 
 
-def _translate(pattern, for_rx):
-    """.NET 正则里 Python 不认的写法换掉：(?'名字'…) → (?P<名字>…)，\\k'名字' / \\k<名字> → (?P=名字)。"""
+def _translate(pattern):
+    """.NET 正则里 regex 模块不认的写法换掉：(?'名字'…) → (?P<名字>…)，\\k'名字' / \\k<名字> → (?P=名字)。"""
     p = _re.sub(r"\(\?'([A-Za-z_]\w*)'", r"(?P<\1>", pattern)
-    p = _re.sub(r"\\k['<]([A-Za-z_]\w*)['>]", r"(?P=\1)", p)
-    if not for_rx:
-        p = _re.sub(r"\(\?<([A-Za-z_]\w*)>", r"(?P<\1>", p)
-        p = p.replace(r"\p{L}", r"[^\W\d_]").replace(r"\p{Lu}", r"[A-Z]").replace(r"\p{Ll}", r"[a-z]").replace(r"\p{N}", r"\d")
-    return p
+    return _re.sub(r"\\k['<]([A-Za-z_]\w*)['>]", r"(?P=\1)", p)
 
 
 def compile_regex(pattern, verbose=False, ignore_case=False):
-    """编一个规则里的正则；编不过抛异常。"""
+    """编一个规则里的正则；编不过抛异常。结果有 search(文字, 开始=0)，找到的有 start()、end()。"""
     if _rx is not None:
         flags = _rx.V0 | (_rx.VERBOSE if verbose else 0) | (_rx.IGNORECASE if ignore_case else 0)
-        return _rx.compile(_translate(pattern, True), flags)
-    flags = (_re.VERBOSE if verbose else 0) | (_re.IGNORECASE if ignore_case else 0)
-    return _re.compile(_translate(pattern, False), flags)
+        return _rx.compile(_translate(pattern), flags)
+    # 没有 regex 模块：照 .NET 的语法读，能用自带的 re 就用 re，\G、不定长的后顾由 netregex 自己匹配
+    return netregex.compile(pattern, verbose, ignore_case)
 
 
 class _Builder:

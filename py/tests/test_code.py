@@ -9,6 +9,7 @@
 - mutate：把好文件故意改坏一处（删一个右括号、一个引号、一个 fi/done/esac、一个行末冒号），看查出多少；
 - fuzz：每种检查都跑一遍每个样本，不能出意外、位置不能越界；
 - rules / tokens：每份上色规则都能读、每种颜色都能归类，每种语言的样本都能上色（还要够快，不能卡住）；
+- netregex：没有 regex 模块时跑 .NET 正则的退路（\\G、不定长的后顾、字符集里的 \\p{L}）；
 再加上 CodeView 的设置、检查、显示和「配色和显示」对话框。
 """
 import importlib
@@ -543,6 +544,49 @@ def test_rules():
     check(sections == [], "long line: a line over 20000 characters is not colored")
 
 
+def test_netregex():
+    """没有 regex 模块时用的 netregex：.NET 的写法要和 .NET 一样（不管这台电脑装没装 regex，都直接测它）。"""
+    import warnings
+    from wp.code import netregex
+
+    def found(pattern, text, pos=0, verbose=False, ignore_case=False):
+        m = netregex.compile(pattern, verbose, ignore_case).search(text, pos)
+        return None if m is None else (m.start(), m.end())
+
+    bold = r"\*\*(?<=\G(?:[^*]|\*(?!\*))*\*\*).*\*\*"           # MarkDown：从开始的位置往后第一个 **
+    name = r"(?<=(?<!\w)def[ \t]+)[\p{L}_]\w*"                    # Python：def 后面的名字（不定长的后顾）
+    heredoc = r"\G[~-]?(?'q'[\"'`]?)EOS\k'q'(?!\w)"                 # Ruby：\G 加反向引用
+    cases = [
+        (r'\G"', 'a"b"', 1, (1, 2)), (r'\G"', 'a"b"', 0, None),
+        (r"($|\G)", "abc", 2, (2, 2)),
+        (name, "undef  foo; def  bar(x)", 0, (17, 20)),
+        (r"$(?<!\\[ \t]*)", "abc \\  ", 0, None), (r"$(?<!\\[ \t]*)", "abc", 0, (3, 3)),
+        (bold, "a **b** c", 0, (2, 7)), (bold, "a **b** c", 3, None), (bold, "x **y** **z**", 7, (8, 13)),
+        (heredoc, '<<~"EOS"', 2, (2, 8)), (heredoc, '<<~"EOS', 2, None),
+        (r"[\p{L}_$\[\#]+", "1 é_$[#x]", 0, (2, 8)),
+    ]
+    wrong = []
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for pattern, text, pos, want in cases:
+            got = found(pattern, text, pos)
+            if got != want:
+                wrong.append(f"{pattern!r} on {text!r} from {pos}: {got} (want {want})")
+        if found(" a  b # c\n", "xAB", 0, True, True) != (1, 3):
+            wrong.append("verbose + ignore case")
+    check(not wrong and not caught, f"netregex: \\G, variable lookbehinds, \\p{{L}} in sets behave like .NET {wrong[:3]} {[str(w.message) for w in caught][:2]}")
+    line = "x " * 1500 + "def  foo"
+    t0 = time.time()
+    got = found(name, line)
+    check(got == (len(line) - 3, len(line)) and time.time() - t0 < 1, f"netregex: a lookbehind rule on a 3000-char line ({got}, {time.time() - t0:.2f}s)")
+    try:
+        netregex.compile(r"[a-[b]]")
+        refused = False
+    except re.error:
+        refused = True
+    check(refused, "netregex: unsupported .NET syntax (class subtraction) is an error, not a silent mismatch")
+
+
 # ═════════════════════════ 配色 ═════════════════════════
 
 def test_theme():
@@ -817,6 +861,7 @@ def main():
         test_fuzz()
         test_theme()
         test_rules()
+        test_netregex()
         k = make_kernel()
         test_code_view(k)
         test_colors_dialog(k)
