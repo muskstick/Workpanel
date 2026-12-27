@@ -19,6 +19,7 @@ from wp.ui.team import focus as focuses
 from wp.ui.team import project_dialog, ui
 
 LIMITS = [0, 1, 2, 3, 5, 10, 20, 50]
+STEP_LIMITS = [40, 100, 200, 500, 1000]       # 一轮最多连续用几次工具（设置的 MaxSteps；再加一项“不限”= 0）
 
 
 class ProjectsView(QtWidgets.QWidget):
@@ -130,6 +131,12 @@ class ProjectsView(QtWidgets.QWidget):
         lay.addWidget(self.send_back_box)
         self.review_note = ui.note("", "ReviewNote")
         lay.addWidget(self.review_note)
+        lay.addWidget(ui.label("一轮最多连续用几次工具（到了就先停下，等我说“继续”）", kind="field"))
+        self.steps_box = ui.combo("MaxStepsBox")
+        lay.addWidget(self.steps_box)
+        lay.addWidget(ui.note("这是防止 AI 停不下来、一直花额度的保险：读一个文件、改一处、跑一条命令各算一次。停下后回它一句“继续”就接着做。"
+                              "管的是直接接入的模型和 Codex；Claude Code 和外部智能体用它们自己的循环，不受这里限制。"
+                              "上级派活时可以给某一件事单独定次数：活大就多给（最多放宽到这里的 5 倍），小事可以少给。", "MaxStepsNote"))
         lay.addStretch(1)
         outer.addWidget(ui.scroll(inner), 1)
 
@@ -145,6 +152,7 @@ class ProjectsView(QtWidgets.QWidget):
         self.deep_box.toggled.connect(self._deep_changed)
         self.review_box.toggled.connect(self._review_changed)
         self.send_back_box.currentIndexChanged.connect(self._send_back_changed)
+        self.steps_box.currentIndexChanged.connect(self._steps_changed)
 
         bus = self.k.bus
         bus.on("agents-changed", self.refresh, self)
@@ -403,6 +411,13 @@ class ProjectsView(QtWidgets.QWidget):
             else:
                 text = "关着：下级做完就把结果交给上级，上级自己决定接着做什么（和以前一样）。"
             self.review_note.setText(text)
+            steps = int(c.get("MaxSteps", 200) or 0)
+            choices = sorted(set(STEP_LIMITS) | ({steps} if steps > 0 else set()))      # 手改成别的数的，也照实列出来
+            self.steps_box.clear()
+            for n in choices:
+                self.steps_box.addItem(f"{n} 次", n)
+            self.steps_box.addItem("不限（只有我按「停止」才停，可能花很多钱）", 0)
+            self.steps_box.setCurrentIndex(self.steps_box.findData(steps))
         finally:
             self.loading = was
 
@@ -421,6 +436,18 @@ class ProjectsView(QtWidgets.QWidget):
         c = model.cfg(self.k)
         c["RequireReview"] = bool(on)
         store.audit(self.k, None, f"用户{'打开' if on else '关掉'}了上级验收", "已生效")
+        store.save(self.k)
+        self.k.bus.emit("team-rules")
+
+    def _steps_changed(self, i):
+        if self.loading or i < 0:
+            return
+        c = model.cfg(self.k)
+        n = int(self.steps_box.itemData(i) or 0)
+        if n == int(c.get("MaxSteps", 200) or 0):
+            return
+        c["MaxSteps"] = n
+        store.audit(self.k, None, "用户把一轮最多连续用工具的次数设为" + ("不限" if n == 0 else f" {n} 次"), "已生效")
         store.save(self.k)
         self.k.bus.emit("team-rules")
 

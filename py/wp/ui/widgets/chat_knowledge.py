@@ -9,8 +9,8 @@ import sys
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from wp.agents import knowledge
-from wp.core import model
+from wp.agents import context, knowledge
+from wp.core import model, store
 from wp.ui import dialogs, theme
 
 ORGANIZE_PROMPT = ("请回顾我们这段对话，把里面值得长期记住的知识点总结进你的知识点框架，再整理一下结构"
@@ -273,6 +273,12 @@ class KnowledgePanel(QtWidgets.QFrame):
             back = menu.addAction(f"恢复到「{undo.get('What') or '上次大改'}」之前" + (f"（{when}）" if when else ""))
             back.setObjectName("RestoreKnowledge")
             back.triggered.connect(self._restore)
+        # 省 token 时（AI 接入里选的，见 wp.agents.context）：更早的对话整理成的进展摘要
+        has_summary = bool(a is not None and (a.get("ContextSummary") or "").strip())
+        summary = menu.addAction("看之前的进展摘要…" if has_summary else "还没有进展摘要（省 token 时聊久了才会整理）")
+        summary.setObjectName("ShowContextSummary")
+        summary.setEnabled(has_summary)
+        summary.triggered.connect(self.show_summary)
         menu.addSeparator()
         clear = menu.addAction("清空知识点框架…")
         clear.setObjectName("ClearKnowledge")
@@ -280,6 +286,47 @@ class KnowledgePanel(QtWidgets.QFrame):
         clear.triggered.connect(self._clear)
         self.last_menu = menu
         menu.popup(self.more.mapToGlobal(QtCore.QPoint(0, self.more.height())))
+
+    def show_summary(self):
+        """省 token 时工作台写的进展摘要：只能看、能清掉（清掉后下次整理从头写）。"""
+        a = self.agent
+        if a is None:
+            return
+        box = QtWidgets.QDialog(self)
+        box.setObjectName("ContextSummaryDialog")
+        box.setWindowTitle(f"「{a.get('Name')}」之前的进展摘要")
+        lay = QtWidgets.QVBoxLayout(box)
+        tip = QtWidgets.QLabel("更早的对话没有原样发给它，工作台把它们整理成了这段摘要，每一轮放在它的说明里。"
+                               "最近几轮的原话、知识点框架另外照常带上。")
+        tip.setWordWrap(True)
+        lay.addWidget(tip)
+        view = QtWidgets.QPlainTextEdit((a.get("ContextSummary") or "").strip())
+        view.setObjectName("ContextSummaryText")
+        view.setReadOnly(True)
+        lay.addWidget(view, 1)
+        row = QtWidgets.QHBoxLayout()
+        forget = QtWidgets.QPushButton("清掉这份摘要…")
+        forget.setObjectName("ForgetContextSummary")
+        close = QtWidgets.QPushButton("关闭")
+        close.setObjectName("CloseContextSummary")
+        row.addWidget(forget)
+        row.addStretch(1)
+        row.addWidget(close)
+        lay.addLayout(row)
+
+        def drop():
+            if not dialogs.confirm(self.k, "清掉进展摘要", "清掉以后，更早的对话它就不记得了（知识点框架不受影响）。下次整理时从头写。",
+                                   ok="清掉", danger=True):
+                return
+            context.forget(a)
+            store.save(self.k)
+            self.k.bus.emit("agent-changed", a.get("Id"))
+            box.accept()
+        forget.clicked.connect(drop)
+        close.clicked.connect(box.accept)
+        box.resize(600, 460)
+        self.summary_dialog = box
+        box.open()
 
     def _remove(self, node_id, title, under):
         if self.agent is None:

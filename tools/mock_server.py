@@ -160,10 +160,49 @@ def knowledge_seen(body, marker=None):
 
 
 def text_of(message):
+    """The text of a message, without the 〔2026-12-18 22:26〕 line the app puts in front of what it hands over (runner.stamp)."""
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, str):
-        return content
-    return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+        text = content
+    else:
+        text = "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
+    return STAMP.sub("", text, count=1)
+
+
+import re as _re  # noqa: E402
+STAMP = _re.compile("^\u3014[^\u3015\n]*\u3015\n")       # 〔...〕 + newline
+
+
+# Prompt caching like the real services: the part of a request that starts exactly like an earlier one is "cached".
+# Tokens are counted as characters / 4. Reported only when the app asks for usage (OpenAI) / always (Claude, Responses).
+SEEN_PROMPTS = {}          # model -> the last requests, serialized
+HUGE_DONE = set()
+
+
+def _common(a, b):
+    lo, hi = 0, min(len(a), len(b))
+    while lo < hi:              # binary search with C-speed slice comparisons
+        mid = (lo + hi + 1) // 2
+        if a[:mid] == b[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def cache_usage(model_name, *parts):
+    def clean(x):
+        if isinstance(x, dict):
+            return {k: clean(v) for k, v in x.items() if k not in ("id", "call_id") and not k.startswith("cache_")}
+        if isinstance(x, list):
+            return [clean(v) for v in x]
+        return x
+    s = json.dumps(clean(list(parts)), ensure_ascii=False, sort_keys=True)
+    seen = SEEN_PROMPTS.setdefault(model_name or "", [])
+    best = max((_common(old, s) for old in seen), default=0)
+    seen.append(s)
+    del seen[:-60]
+    return len(s) // 4, best // 4
 
 
 def responses_to_chat(body):
@@ -171,6 +210,7 @@ def responses_to_chat(body):
     Pictures that come back in a tool output follow it as a user message with the app's mark (as ai_client does),
     so the "IMG-COUNT" answers work the same."""
     msgs = []
+    said_as_system = [body.get("instructions") or ""]
     for it in body.get("input") or []:
         if not isinstance(it, dict):
             continue
@@ -178,6 +218,7 @@ def responses_to_chat(body):
         if kind == "message":
             role = it.get("role")
             if role in ("developer", "system"):
+                said_as_system += [c.get("text", "") for c in it.get("content") or [] if isinstance(c, dict)]
                 continue
             parts = []
             for c in it.get("content") or []:
@@ -216,7 +257,8 @@ def responses_to_chat(body):
                     code_mode = True
     if code_mode:
         tools = [{"type": "function", "function": {"name": "exec"}}]
-    return {"model": body.get("model"), "messages": msgs, "tools": tools, "stream": True, "code_mode": code_mode}
+    return {"model": body.get("model"), "messages": msgs, "tools": tools, "stream": True, "code_mode": code_mode,
+            "codex_system": "\n".join(said_as_system)}     # only for system_text (CTX-ECHO); the rest keeps not seeing it
 
 
 # A script for code mode: call the tool(s) and hand back what they returned, text and pictures alike.
@@ -463,13 +505,140 @@ def review_plan(body):
     return back if report else ("text", "REVIEW-LOOP-GAVE-UP backs=%d" % backs)
 
 
+def loop_plan(body):
+    """CMD-LOOP:<n>  keep calling knowledge_read until n tool results came back since that message, then say LOOP-DONE.
+    Something else said by the user after it ends the loop."""
+    import re
+    msgs = body["messages"]
+    mark = re.compile("(^|" + chr(10) + r")CMD-LOOP:(\d+)")       # at the start of a line: a boss passing it on in a task is not looping itself
+    start = max((i for i, m in enumerate(msgs) if m.get("role") == "user" and mark.search(text_of(m))), default=None)
+    if start is None or not body.get("tools"):
+        return None
+    if any(m.get("role") == "user" and not text_of(m).startswith("\u3010\u4e0a\u9762\u7684\u5de5\u5177\u7ed3\u679c") for m in msgs[start + 1:]):
+        return None
+    want = int(list(mark.finditer(text_of(msgs[start])))[-1].group(2))      # several messages merged into one: the newest counts
+    done = sum(1 for m in msgs[start + 1:] if m.get("role") == "tool")
+    return ("tool", "knowledge_read", {}) if done < want else ("text", "LOOP-DONE after %d" % done)
+
+
+def fat_plan(body):
+    """CMD-FATLOOP:<n>  like CMD-LOOP, but counts the steps the app already folded into a work summary too
+    (wp.agents.turn_compact writes STEPS-SO-FAR=<m> into the task message), then says FATLOOP-DONE total=<n>."""
+    import re
+    msgs = body["messages"]
+    mark = re.compile("(^|" + chr(10) + r")CMD-FATLOOP:(\d+)")
+    start = max((i for i, m in enumerate(msgs) if m.get("role") == "user" and mark.search(text_of(m))), default=None)
+    if start is None or not body.get("tools"):
+        return None
+    if any(m.get("role") == "user" and not text_of(m).startswith("\u3010\u4e0a\u9762\u7684\u5de5\u5177\u7ed3\u679c") for m in msgs[start + 1:]):
+        return None
+    head = text_of(msgs[start])
+    want = int(list(mark.finditer(head))[-1].group(2))
+    folded = [int(x) for x in re.findall(r"STEPS-SO-FAR=(\d+)", head)]
+    done = sum(1 for m in msgs[start + 1:] if m.get("role") == "tool") + (folded[-1] if folded else 0)
+    return ("tool", "knowledge_read", {}) if done < want else ("text", "FATLOOP-DONE total=%d" % done)
+
+
+def squeeze_plan(body):
+    """The app folding the earlier steps of a turn into a work summary (wp.agents.turn_compact): count the tool calls it was given
+    plus the ones the earlier summary already had, keep every FACT-xxx it saw. SUMMARY-FAILS in the task: answer 500."""
+    import re
+    msgs = body.get("messages") or []
+    last = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+    text = text_of(last)
+    if "\u3010\u8fd9\u4e4b\u540e\u7684\u5de5\u4f5c\u8fc7\u7a0b\u3011" not in text:      # 【这之后的工作过程】
+        return None
+    if "SUMMARY-FAILS" in text:
+        return ("fail", 500, "mock summary is down")
+    before, _, steps = text.partition("\u3010\u8fd9\u4e4b\u540e\u7684\u5de5\u4f5c\u8fc7\u7a0b\u3011")
+    old = [int(x) for x in re.findall(r"STEPS-SO-FAR=(\d+)", before)]
+    total = steps.count("\u5b83\u8c03\u7528 ") + (old[-1] if old else 0)        # 它调用
+    facts = list(dict.fromkeys(re.findall(r"FACT-[A-Za-z0-9]+", text)))
+    return ("text", "WORK-SUMMARY STEPS-SO-FAR=%d FACTS[%s]" % (total, " ".join(facts)))
+
+
+def tool_count(body):
+    return sum(1 for m in body.get("messages") or [] if m.get("role") == "tool")
+
+
+def system_text(body):
+    """Everything said as system: Claude's "system", and every system / developer message (Codex sends several)."""
+    parts = [body.get("system"), body.get("codex_system")] + [m.get("content") for m in body.get("messages") or [] if m.get("role") in ("system", "developer")]
+    out = []
+    for p in parts:
+        if isinstance(p, list):
+            p = "".join(b.get("text", "") for b in p if isinstance(b, dict))
+        out.append(p or "")
+    return "\n".join(out)
+
+
+def context_plan(body):
+    """The app's request to fold earlier talk into a progress summary (wp.agents.context) -> a summary listing every FACT-xxx
+    it was given, in order. CTX-ECHO -> which FACT-xxx came in the messages and which in the system prompt."""
+    import re
+    msgs = body.get("messages") or []
+    last = next((m for m in reversed(msgs) if m.get("role") == "user"), {})      # Claude Code puts a system message last
+    text = text_of(last)
+    fact = re.compile(r"FACT-[A-Za-z0-9]+")
+    if "\u3010\u8981\u6574\u7406\u8fdb\u53bb\u7684\u5bf9\u8bdd\u3011" in text:        # 【要整理进去的对话】
+        found = list(dict.fromkeys(fact.findall(text)))
+        return ("text", "SUMMARY: " + (" ".join(found) if found else "nothing"))
+    if "\u3010\u73b0\u5728\u8fd9\u4e00\u53e5\u3011" in text:        # 【现在这一句】: what came before it is earlier talk the app wrote in front
+        text = text.split("\u3010\u73b0\u5728\u8fd9\u4e00\u53e5\u3011")[-1]
+    if "<summary>" in text and "summary" in text.lower() and "CTX-ECHO" not in text:
+        # Claude Code compacting its own conversation: it wants the summary inside <summary>...</summary>
+        return ("text", "<analysis>mock</analysis>\n<summary>MOCK-COMPACT-SUMMARY of the conversation so far</summary>")
+    if "CTX-ECHO" in text and "CMD-TELL" not in text:       # a boss passing CTX-ECHO on in a task is not asking itself
+        said = [m for m in msgs if m.get("role") in ("user", "assistant")]
+        in_msgs = list(dict.fromkeys(fact.findall("\n".join(text_of(m) for m in said))))
+        in_sys = list(dict.fromkeys(fact.findall(system_text(body))))
+        return ("text", "CTX msgs=[%s] sys=[%s]" % (" ".join(in_msgs), " ".join(in_sys)))
+    return None
+
+
+def hist_plan(body):
+    """HIST-BACK:<history>:<sub>  delegate CTX-ECHO to <sub> with that history choice, send it back once (no history given,
+    so the first choice should be kept), accept the second report, then say HIST-BACK-DONE. Needs the app's review switch on."""
+    import re
+    msgs = body.get("messages") or []
+    # the newest thing the user said (not tool pictures, not the app's reminders): an old HIST-BACK earlier in the chat does not count
+    start = max((i for i, m in enumerate(msgs) if m.get("role") == "user"
+                 and not text_of(m).startswith(("\u3010\u4e0a\u9762\u7684\u5de5\u5177\u7ed3\u679c", "\u3010\u5de5\u4f5c\u53f0\u63d0\u9192"))), default=None)
+    if start is None or "HIST-BACK:" not in text_of(msgs[start]) or not body.get("tools"):
+        return None
+    mode, sub = re.search(r"HIST-BACK:(\w+):(\S+)", text_of(msgs[start])).groups()
+    calls = [tc["function"]["name"] for m in msgs[start + 1:] if m.get("role") == "assistant" for tc in (m.get("tool_calls") or [])]
+    if not calls:
+        return ("tool", "delegate_task", {"agent": sub, "task": "CTX-ECHO first", "history": mode})
+    if calls.count("send_back") == 0:
+        return ("tool", "send_back", {"agent": sub, "problems": "CTX-ECHO again"})
+    if "accept_report" not in calls:
+        return ("tool", "accept_report", {"agent": sub, "note": "ok"})
+    return ("text", "HIST-BACK-DONE")
+
+
 def decide(body, is_claude, from_claude_code=False):
-    """Returns ("text", str) or ("tool", name, args-or-None)."""
+    """Returns ("text", str) or ("tool", name, args-or-None) (or ("fail", status, message))."""
+    squeezing = squeeze_plan(body) if not is_claude else None
+    if squeezing:
+        return squeezing
+    summing = context_plan(body)
+    if summing:
+        return summing
+    told = hist_plan(body) if not from_claude_code and not is_claude else None
+    if told:
+        return told
     if from_claude_code:
         return decide_for_claude_code(body)
     reviewing = review_plan(body)
     if reviewing:
         return reviewing
+    looping = loop_plan(body) if not is_claude else None
+    if looping:
+        return looping
+    fat = fat_plan(body) if not is_claude else None
+    if fat:
+        return fat
     last = body["messages"][-1]
     content = last.get("content")
     pictures = " IMG-COUNT=%d" % image_count(last) if image_count(last) else ""
@@ -504,6 +673,22 @@ def decide(body, is_claude, from_claude_code=False):
         if "CMD-TELL-CCSUB:" in text:
             task = text.split("CMD-TELL-CCSUB:", 1)[1].strip()
             return ("tool", "delegate_task", {"agent": "cc-sub", "task": task})
+        if "CMD-SET-EFFORT:" in text:        # CMD-SET-EFFORT:<level>  the agent changes its own thinking level
+            return ("tool", "set_effort", {"level": text.split("CMD-SET-EFFORT:", 1)[1].strip().split()[0]})
+        if "CMD-TELL-COMPACT:" in text:      # CMD-TELL-COMPACT:<size>:<agent>:<task>
+            size, who, task = text.split("CMD-TELL-COMPACT:", 1)[1].strip().split(":", 2)
+            return ("tool", "delegate_task", {"agent": who, "task": task, "compact_at": size})
+        if "CMD-TELL-HIST:" in text:         # CMD-TELL-HIST:<all|summary|none>:<agent>:<task>
+            mode, who, task = text.split("CMD-TELL-HIST:", 1)[1].strip().split(":", 2)
+            return ("tool", "delegate_task", {"agent": who, "task": task, "history": mode})
+        if "CMD-SET-COMPACT:" in text:       # CMD-SET-COMPACT:<size>  the agent changes when it compacts
+            return ("tool", "set_compact", {"at": text.split("CMD-SET-COMPACT:", 1)[1].strip().split()[0]})
+        if "CMD-TELL-STEPS:" in text:        # CMD-TELL-STEPS:<n>:<agent>:<task>
+            n, who, task = text.split("CMD-TELL-STEPS:", 1)[1].strip().split(":", 2)
+            return ("tool", "delegate_task", {"agent": who, "task": task, "max_steps": int(n)})
+        if "CMD-TELL-EFFORT:" in text:       # CMD-TELL-EFFORT:<level>:<agent>:<task>
+            level, who, task = text.split("CMD-TELL-EFFORT:", 1)[1].strip().split(":", 2)
+            return ("tool", "delegate_task", {"agent": who, "task": task, "effort": level})
         if "CMD-TELL-WRITER:" in text:
             task = text.split("CMD-TELL-WRITER:", 1)[1].strip()
             return ("tool", "delegate_task", {"agent": "写手", "task": task})
@@ -838,7 +1023,15 @@ class Handler(BaseHTTPRequestHandler):
                 ev("response.output_text.delta", {"item_id": mid, "output_index": index, "content_index": 0, "delta": text[i:i + 6]})
             ev("response.output_item.done", {"output_index": index, "item": {
                 "type": "message", "id": mid, "role": "assistant", "content": [{"type": "output_text", "text": text}]}})
-        ev("response.completed", {"response": {"id": rid, "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}}})
+        total, cached = cache_usage(body.get("model"), body.get("tools"), body.get("instructions"), body.get("input"))
+        # HUGE-CONTEXT in the prompt: the first answer to it says the context is 160k tokens bigger (once per prompt),
+        # so Codex compacts before its next request when its limit is lower than that
+        if "HUGE-CONTEXT" in last_text and last_text not in HUGE_DONE:
+            HUGE_DONE.add(last_text)
+            total += 160000
+        ev("response.completed", {"response": {"id": rid, "usage": {
+            "input_tokens": total, "input_tokens_details": {"cached_tokens": cached},
+            "output_tokens": 5, "output_tokens_details": {"reasoning_tokens": 2}, "total_tokens": total + 5}}})
 
     def do_POST(self):
         length = int(self.headers.get("Content-Length", 0))
@@ -865,8 +1058,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.responses_api(body)
         if body.get("model") == "mock-error":
             return self.fail(401, "Incorrect API key provided")
+        if body.get("model") == "mock-no-opts" and "stream_options" in body:
+            return self.fail(400, "Unrecognized request argument supplied: stream_options")
         if body.get("model") == "mock-blind" and any(image_count(m) for m in body.get("messages") or []):
             return self.fail(400, "this model does not support image input")
+        # a model with a small context: three tool results in one request are too many for it
+        if body.get("model") == "mock-small" and tool_count(body) >= 3:
+            return self.fail(400, "This model's maximum context length is 8192 tokens. However, your messages resulted in 9133 tokens. "
+                                  "Please reduce the length of the messages.")
         if is_claude and not from_claude_code:
             problem = replay_problem(body)
             if problem:
@@ -878,6 +1077,8 @@ class Handler(BaseHTTPRequestHandler):
             wait, decision, slow = plan
         else:
             decision = decide(body, is_claude, from_claude_code)
+            if decision and decision[0] == "fail":
+                return self.fail(decision[1], decision[2])
             # SLOW-REPLY-<n> in the newest message: wait n seconds before answering (OpenAI-style agents only)
             if not is_claude:
                 import re
@@ -887,6 +1088,15 @@ class Handler(BaseHTTPRequestHandler):
         Handler.counter += 1
         call_id = "call_%d" % Handler.counter
         usage = {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        if is_claude and body.get("stream"):
+            total, cached = cache_usage(body.get("model"), body.get("tools"), body.get("system"), body.get("messages"))
+            usage = {"input_tokens": total - cached, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": cached}
+            # HUGE-CONTEXT in the newest prompt: pretend the conversation is already 130k tokens longer (Claude Code
+            # decides when to compact from the usage it was told), so the next prompt makes it compact if its window is small
+            human = next((text_of(m) for m in reversed(body.get("messages") or [])
+                          if m.get("role") == "user" and not blocks_of(m, "tool_result")), "")
+            if "HUGE-CONTEXT" in human:
+                usage["input_tokens"] += 130000     # new conversation, not the fixed prefix (that one is cached)
 
         if is_claude and not body.get("stream"):
             # Claude Code makes a few small side requests (session titles and the like) without streaming.
@@ -995,7 +1205,15 @@ class Handler(BaseHTTPRequestHandler):
                     send(None, {"choices": [{"delta": {"content": c}}]})
                     time.sleep(slow / len(pieces(text)) if slow else 0.01)
                 send(None, {"choices": [{"delta": {}, "finish_reason": "stop"}]})
-            send(None, {"choices": [], "usage": {"total_tokens": 1}})
+            if (body.get("stream_options") or {}).get("include_usage"):
+                total, cached = cache_usage(body.get("model"), body.get("tools"), body.get("messages"))
+                if body.get("model") == "mock-fat":     # every tool result is huge (as if it were a long file): 30,000 tokens each
+                    total += 30000 * tool_count(body)
+                send(None, {"choices": [], "usage": {"prompt_tokens": total, "completion_tokens": 5, "total_tokens": total + 5,
+                                                     "prompt_tokens_details": {"cached_tokens": cached},
+                                                     "completion_tokens_details": {"reasoning_tokens": 2}}})
+            else:
+                send(None, {"choices": [], "usage": {"total_tokens": 1}})
             send(None, "[DONE]")
         self.close_connection = True
 

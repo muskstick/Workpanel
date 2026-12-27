@@ -34,7 +34,7 @@
 - 枚举存成字符串：`CodeAccess`（"None" / "ReadOnly" / "WriteConfirm" / "WriteAuto"），服务器授权 `Access`（"None" / "ReadOnly" / "Edit" / "EditAndRun"）。
 - 时间：`model.now_text()` 写，`model.parse_time(text)` 读（和 C# 的 DateTime 写法互通）。
 - 方框种类：`model.kind_of(widget)` / `model.set_kind(widget, kind)`（AI 项目表、AI 明细存成 "Org" + `OrgPart`）。
-- 存盘：`store.save(k)`（任何线程都行），打字之类频繁的改动用 `store.save_soon(k)`。
+- 存盘：`store.save(k)`（任何线程都行），打字之类频繁的改动用 `store.save_soon(k)`。写法（2026-12-23，`store.write_json`）：边编边写，外面四层缩进、每条聊天记录一行，不再先 `json.dumps` 成一整段——聊天记录多了 config.json 有二十几 MB，有 emoji 时那一整段要临时占一百六七十 MB，电脑内存紧时报 MemoryError。存失败了：原文件不动、删掉半截的临时文件，接连失败只报一次，`RETRY_MS`（5 秒）后自动再试，存上了弹一句提示。AI 改面板前的备份（`backup_panel`）同一种写法。测试：tests/test_save.py。
 - 操作记录：`store.audit(k, agent, 做了什么, 结果)`（写 audit.log，格式同 C#）。
 - 运行时状态（不存盘）：`model.busy(k)`（正在干活的主体编号的集合）、`model.is_busy(k, agent_id)`。
 - 数据文件夹：`store.data_dir()`（平时是源代码最外层的 `py-data`，测试时用环境变量 `WORKPANEL_PY_DATA` 指到临时文件夹）。
@@ -224,10 +224,44 @@ Arch = {
 - `store.upgrade` 给每份设置补一次「栏目架构图」栏目（ProjectArchSectionAdded）。AI 的 arch_read / arch_change 多一个 project 参数；widget 也认栏目名（那个栏目里只有一张架构图时）。测试：tests/test_project_arch.py。
 - 系统提示里自动带上它所在项目（和它从外面接管的项目）的图：`panel_tools_arch.project_brief`（方框、说明、挂的资料——笔记截前 200 字、文件路径（在它工作目录里的标出来）、网址——和连线；超过 `PROJECT_CHARS` 先去掉资料，再多就截断）。只读、不补字段（在引擎线程上读）。`runner.system_prompt` / `context_for`、`claude_code.role_text` 都带；测试在 tests/test_knowledge.py（mock_server 的 ARCH-ECHO）。
 
+## 一轮最多用几次工具（2026-12-18）
+
+- 设置里的 `MaxSteps`（默认 200，0 = 不限；以前写死 40），在「AI 项目表」下面的团队规则里调（MaxStepsBox），一律经 `runner.max_steps(k)` 取。到了就先停下，会话里记一行 `runner.steps_note`；用户回一句就接着做，插话后重新算。
+- 直接接入的模型（`runner._loop`）和 Codex（`codex._Turn._tool_call`）都按“用了几次工具”算。Claude Code、外部智能体用它们自己的循环，工作台不数。
+- 上级给一件事另外定次数：`delegate_task` / `send_back` 的 `max_steps`（打回时不填就和上次一样，记在 job item 的 `steps` 里），经 `run_and_wait(..., steps=)` 放在那一轮的 `live.steps` 上，`runner.steps_for(k, ctx)` 取。多给、少给都行，最多放宽到用户定的 `BOSS_STEPS_FACTOR`（5）倍（`runner.boss_steps_cap`）；对 Claude Code、外部智能体不起作用（会告诉上级）。任务那条消息记 `MaxSteps`，会话里显示出来。
+- 替上级干活时被拦下：交回上级的话后面加 `runner.steps_report`，免得上级把半截的话当成做完了。测试：tests/test_steps.py（mock_server 的 CMD-LOOP）。
+
+## 上下文：省 token（2026-12-18）
+
+- 每次交给模型多少以前的聊天，由 AI 接入的 `Context` 定，**只在 `wp/agents/context.py` 里算**：`"lean:N"` = 只原样带最近 N 轮（一轮 = 交给它的一句话连同它的回答；正在回答的这一句另算），更早的换成「进展摘要」；`"full"` = 完整；空 = 默认（Claude Code 是 full：接着它自己的会话；直接接入的模型、Codex 是 lean:3）。外部智能体（ACP）一律不管。知识点框架本来就每轮都带，长期的东西放那里；摘要只记“在做什么、做到哪了”。
+- 摘要存在主体的 `ContextSummary`，覆盖到哪条消息记在 `ContextSummaryUntil`（那条消息的 `Time`）。`context.prepare(k, agent, ai, cancel)` 在一轮开始时挑出要原样带的消息：还没整理的旧话攒到 N 轮（或超过 `BACKLOG_CHARS` 字）才整理一次——旧摘要 + 这几轮原话交给同一个 AI（`context.ask`：最低档思考、不给工具；Codex 用 `codex.simple`、Claude Code 用 `claude_code.simple`，在主体的专属空文件夹里开），会话里记一行。旧聊天很长时一轮只整理最早的一段（`CHUNK_CHARS`），剩下的这一轮照样原样带上，下一轮接着整理。整理失败、没有 `Time` 的老消息：照样原样带上，**从不悄悄丢掉没整理的话**；用户停下就真停。
+- 接上的地方：`runner._loop`（`_history(agent, msgs)`）、`codex.run_turn`（注入的以前轮次）、`claude_code._turn`（选了 lean 就不 `--resume`，最近几轮由 `context.prompt_prefix` 写在话前面）。摘要由 `context.summary_section` 放进系统提示（`runner.system_prompt` / `context_for`、`claude_code.role_text`），标明只当资料用。
+- Claude Code 接着自己的会话时（默认），它每用一次工具就把整个会话再发一遍；Opus 的上限是 100 万，它默认要快到上限才压缩，长会话每一步都要带二三十万 tokens。所以 `Context` 还可以是 `"compact:N"`：上下文超过 N tokens 就让它自己压缩（`context.compact_window`，经环境变量 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 交给它，它认的最小是 10 万；`claude_code.prepare_env` 设；“环境变量”一栏里也写了的取两个里小的那个——智谱、Kimi 的套餐预设按官方推荐带一行 `=1000000` / `=512000` / `=262144`，意思只是“用满上限”；选 `"full"` 时只按那里写的）。没选 = 15 万（`COMPACT_DEFAULT`）；`"full"` = 它自己原来的做法。Claude Code 算的是“窗口减去给输出留的”：15 万实际在 11.7 万左右开始压缩。测试：tests/test_context.py（mock_server 的 HUGE-CONTEXT 让它以为会话多了 13 万，`<summary>` 请求回一段假摘要；真的 claude.exe 才测得到）。
+- Codex、Claude Code 自己压缩上下文时会话里记一行：Codex 的 `contextCompaction` 项 / `thread/compacted` 通知（`_Turn.compacted`，同一次只记一次），Claude Code 的 `system` / `compact_boundary`（`claude_turn._on_system`）。
+- 界面：设置页 `ContextBox` / `ContextNote`（ais.py 的 `refresh_context`）；聊天框抬头 `context.describe`（“上下文：最近 3 轮 + 摘要 · 约 X 字”）；知识点栏“⋯”里 `ShowContextSummary` 打开 `ContextSummaryDialog`（只读，ForgetContextSummary 清掉）；清空会话连摘要一起清（`context.forget`）。测试：tests/test_context.py（mock_server 的 CTX-ECHO 和整理摘要的请求；有 codex.exe、claude.exe 就连模拟模型再测）。
+
+## 什么时候压缩、派活时带多少之前的内容（2026-12-19）
+
+- 什么时候压缩（一轮里每用一次工具都要把整段上下文再发一遍；Claude Code、Codex 自己压，直接接入的模型由工作台压，见下一条；外部智能体没有）：AI 接入里的（`context.ai_compact`：Claude Code 看 `Context`，Codex 一律 15 万，直接接入的看 AI 接入的 `CompactAt`，默认 10 万）< 主体自己的（主体的 `CompactAt`，tokens，0 = 快到上限才压缩；它用 `set_compact` 调，用户在「AI 明细」的 AgentCompactBox 定，都记 audit.log）< 上级给这一件事定的（`delegate_task` / `send_back` 的 `compact_at`，打回时不填照上次）。`runner._turn_ai` 用 `context.for_turn` 写进 AI 的副本（`CompactWindow`），`context.compact_window` 读出来：Claude Code 走环境变量 `CLAUDE_CODE_AUTO_COMPACT_WINDOW`（和“环境变量”一栏里的取小的），Codex 走 `-c model_auto_compact_token_limit=`（`codex.server_args`）。大小最少：Claude Code、Codex 10 万（`COMPACT_MIN`），直接接入的 2 万（`DIRECT_MIN`；可选的大小见 `context.choices`）。上级给的比下级认的最小值小时按最小值、告诉上级（`context.for_task`）。
+- 派活时带多少之前的内容（`delegate_task` / `send_back` 的 `history`，打回时不填照上次）：`all` 照平时的；`summary` 之前的对话只给进展摘要（`context._prepare_task` 先把还没整理的都整理进去，会话里记一行）；`none` 都不带。这件事本身的来回总是带上：派活那一刻记在 job item 的 `since` 里，经 `run_and_wait(..., history=, since=)` 交给那一轮（`live.history` / `live.since`）。这一轮的选择记在 `k.runtime["context_turn"]`（`context.turn_mode`），`summary_section` 按它带不带摘要，`_execute` 结束时 `context.end_turn` 清掉。Claude Code 选了后两种：这件事不 `--resume`、单独开新会话（这件事前面的来回由 `prompt_prefix` 写在话前面），结束后**不记**新会话的编号，原来的会话接着用。外部智能体不支持（告诉上级）。
+- 任务那条消息记 `History`、`CompactAt`，会话里那行小字写出来；上级那一行操作记录也写（`tools._think`）。测试：tests/test_task_context.py（mock_server 的 CMD-TELL-HIST / CMD-TELL-COMPACT / CMD-SET-COMPACT / HIST-BACK；Codex 的 HUGE-CONTEXT 让它以为这一轮多了 16 万；真的 codex.exe、claude.exe 都测）。
+- 直接接入的模型一轮之内压缩（2026-12-19，`wp/agents/turn_compact.py`，`runner._loop` 里每步发送前）：估这次要带多少（上一次请求对方报的输入 + 输出，加上之后新加的消息按字数估；没报用量就整段按字数估，中日韩字一个算一个、别的 3.5 个字符一个），超过 `context.compact_window` 就把这一轮前面的往来交给同一个模型（最低档思考）写成工作摘要，接在这一轮那句话后面，原文删掉；最近一步（最后一条 assistant 和它后面的工具结果、插话）原样留着，所以 OpenAI、Claude 两种写法的工具调用和结果都还配得上。再压时旧摘要 + 之后的往来合成新的（`Squeeze.task` 记着那句话原来的内容，摘要每次整块换掉）。用户中途插的话原样留在摘要后面。模型报 413、或 400/422 说超过上下文（`turn_compact.too_long`）时马上压一次再发；没有可压的了就照常报错。压完还是大、或者整理失败，要再长出大小的四分之一才再试（`Squeeze.floor`），不会每步都压。会话里记一行。设置：「AI 接入」的 TurnCompactBox（只有直接接入的有）。测试：tests/test_turn_compact.py（mock_server 的 `mock-fat` 每个工具结果报 3 万 tokens，`mock-small` 三个工具结果就回 400，CMD-FATLOOP 数步数时把摘要里的 STEPS-SO-FAR 也算上，SUMMARY-FAILS 让整理请求回 500）。
+- 派活要等多久（2026-12-19）：Claude Code 调工作台的工具（派活给下级、确认框）有一道死时限 `MCP_TOOL_TIMEOUT`（中途报进度也续不了），以前设 1 小时，下级做满 1 小时就被停掉、上级只好重派。现在 `claude_code.TOOL_WAIT_MS` = 24 小时（`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` 一样；要小于 2^31 毫秒，不然它的计时器会溢出；“环境变量”一栏里另写了的按那里的）。等的时候不发请求、不花 token。它真放弃了一次调用（`notifications/cancelled` 的 reason 里有 timed out / -32001）：`tool_relay` 在那一步的停止开关上记 `why`，下级停下时会话里写“上级那边等了 X，超过了它自己的等待时限（不是用户打断的）”，不再说成用户打断了上级。
+
+- Codex 的“只读”（2026-12-19）：开会话时 `sandbox` 故意是 `read-only`、`approvalPolicy` 是 `never`，这样它自带的改文件、跑命令一律做不成，改文件只能走工作台的工具（照样过权限）。可 Codex 会在每次请求里自己加一段 `<permissions instructions>`（“sandbox_mode 是 read-only，只能读文件”），模型当成自己什么都改不了，明明有 `write_file` 也不用，反过来让用户“开放写入权限”。所以 `codex.CONFIG` 带 `include_permissions_instructions=false` 把那段去掉，`CODEX_NOTE` 里再写明 Codex 的沙箱不限制工作台的工具、以前说过“只读”的不用管。**不要**为此把 sandbox 改成 `workspace-write`：那样它自带的 apply_patch 在 `never` 下会不问就改文件。测试：tests/test_codex.py。
+
+## 缓存和真实用量（2026-12-18）
+
+- 缓存：DeepSeek、OpenAI 会自动缓存“和以前的请求开头完全一样”的部分，命中的按便宜得多的价格算。所以直接接入的模型、Codex 的系统提示（`runner.system_prompt`）里**只写日期**（`_today_line`），具体时间写在每句交给它的话前面（`runner.stamp`：按消息存着的 `Time` 算，`〔2026-12-18 22:26〕` 加换行，同一句话每次发出去都一样）。**不要再往系统提示里放每轮都变的东西**（几点几分、计数、状态），不然后面整段聊天记录都对不上缓存。`context_for`（外部智能体，没有逐句的时间）照旧写到分钟。省 token 模式两次整理之间聊天记录只往后加，也是为了缓存。
+- 真实用量（一轮的还有 `Requests`：发了几次请求。直接接入的模型数 `usage.add` 的次数，Codex 数 tokenUsage 通知，Claude Code 用结果里的 `num_turns`；回答上那行写“共 N 次请求，平均每次 X”，看得出是会话太长还是步数太多）：`ai_client.chat` 返回 `usage`（`openai_usage` / `claude_usage` 统一成 `{"Input","Cached","Output","Reasoning"}`；Input 含命中缓存的）。OpenAI 兼容接口请求里带 `stream_options.include_usage`，对方说不认就去掉再发一次，这个地址记在 `_NO_STREAM_USAGE` 里以后不带。Codex：`thread/tokenUsage/updated` 的 total；Claude Code：结果里的 `usage`（插过话时只算最后一段）。都经 `wp/agents/usage.py` 汇总：直接接入的模型每一步 `usage.add`，Codex / Claude Code 用 `on_event("usage")` → `usage.engine`；一轮结束（`_execute` 的 finally）`usage.finish` 记到这一轮最后一条回答的 `Usage` 上、主体的 `LastUsage` 上。聊天气泡上面那行小字“这一轮用量：…”，聊天框抬头“上一轮 X tokens（缓存 Y%）”。不估算：对方没报就什么都不显示；整理进展摘要的那次请求不算在里面，一轮之内压缩时整理工作摘要的请求算在里面（`turn_compact` 里 `usage.add`）。
+- 测试：tests/test_usage.py（mock_server 按“开头一样的部分算命中”模拟缓存；`mock-no-opts` 模型不认 stream_options）。
+
 ## 思考程度（2026-12-16）
 
 - 存在 AI 接入的 `Effort`（空 = 用模型自己的默认），全部档位是 `model.EFFORTS`（low / medium / high / xhigh / max）。**哪个模型有哪几档、参数怎么写只在 `wp/connect/effort.py` 里定**（照各家官方文档）：`rule(ai)` 给出档位、默认档、没有档位的原因；`value(ai)` 是真正要发的那一档（存着的档位这个模型没有时往上找最近的）。加新模型、新平台就改 `rule`。
 - 普通 API：OpenAI 兼容接口写 `reasoning_effort`，Claude 格式的接口写 `output_config.effort`（`effort.apply`）；没选就什么都不加。对方报 400 / 422 说不认时，报错后面提醒改回「默认」，不悄悄去掉再试。Codex：`turn/start` 的 `effort`（不放 ultra、persistent：派活走 AI 团队）。Claude Code：环境变量 `CLAUDE_CODE_EFFORT_LEVEL`（盖过“环境变量”一栏里写的；不用 `--effort`，旧版本不认识会直接退出）。
+- 上级定档位：`delegate_task` / `send_back` 有 `effort` 参数（打回时不填就和派活时一样，记在 job item 的 `effort` 里）。`effort.for_task(ai, want)` 给出真正要用的档位和要告诉上级的话：用户自己定过的（`effort.fixed`：设置里选的、Claude Code“环境变量”里写的）永远以用户的为准；模型没有那一档就用最近的；没有档位就照平时。用 `run_and_wait(..., effort=)` 交给那一轮，在 `_loop` 里换成一份改了 `Effort` 的 AI 副本，**不改设置**；任务那条消息记 `Effort`，会话里显示出来。上级的系统提示里每位下级后面写着它能不能定、有哪几档（`effort.boss_note`）。
+- 主体自己的档位（2026-12-18）：存在主体的 `Effort`。它自己用 `set_effort` 工具调（`tools.set_effort`；模型有档位、用户没在 AI 接入里固定时才有这个工具，见 `effort.can_adjust`），用户在「AI 明细」的 AgentEffortBox 里也能定、能改回去。一轮真正用哪一档由 `effort.for_turn(ai, agent, boss)` 定：AI 接入里固定的 > 上级给这一件事定的 > 主体自己的 > 模型的默认。直接接入的模型每一步现算（中途调了下一步就生效）；Codex、Claude Code 的档位在一轮开始时定，调了要到下一次开口才生效。聊天框抬头写出现在的档位。
 - 思考内容带回去（`effort.replay`）：DeepSeek 官方文档要求带工具的请求里以前每一条回答都有 `reasoning_content`，说缺了会报 400（2026-12-16 实测 deepseek-flash 缺了也没报，仍照文档做）；Kimi、GLM 有就带上；别家不带。助手消息里存在 `reasoning` 这个内部字段里，不会直接发出去。
 - 设置页：`EffortBox`（ais.py 的 `refresh_efforts`）只列这个模型有的档位，没有的写明原因；换模型、地址、接入类型就重新列。测试：tests/test_effort.py（真的 claude.exe、codex.exe 连模拟模型看发出去的请求；DeepSeek 用照它规矩来的小假服务）。
 

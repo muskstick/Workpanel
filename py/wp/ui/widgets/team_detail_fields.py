@@ -83,6 +83,8 @@ def _refresh(view, k):
     ui.fill(view.ai_box, ais, a.get("AiId") or "")
     if a.get("AiId") and not any(x[0] == a["AiId"] for x in ais):
         view.ai_box.setCurrentIndex(-1)          # 驱动它的 AI 已经删掉了：空着，等你重新选
+    refresh_effort(view)
+    refresh_compact(view)
 
     # 所属项目：总监和项目总管不能在这里挪（总管跟着整个项目走）
     choices = [("", "（不放进任何项目）")] + [(p["Id"], projects.path_name(k, p)) for p in projects.tree_order(k)]
@@ -191,6 +193,58 @@ def _refresh(view, k):
     view.panel_box.setChecked(bool(a.get("PanelAccess")))
     view.create_sub_box.setChecked(bool(a.get("CanCreateSubordinates")))
     refresh_summaries(view)
+
+
+def refresh_effort(view):
+    """「思考程度」那一栏：列出驱动它的模型有的档位；AI 接入里固定了、模型没有档位时说明原因。"""
+    box = getattr(view, "effort_box", None)         # 代码刚重新载入、方框还是旧的时没有这一栏
+    a = view.shown
+    if box is None or a is None:
+        return
+    from wp.connect import effort
+    k = view.k
+    ai = model.find_ai(k, a.get("AiId"))
+    levels = effort.rule(ai).levels if ai is not None else ()
+    fixed = effort.fixed(ai) if ai is not None else ""
+    usable = bool(levels) and not fixed
+    for w in (view.effort_label, box):
+        w.setVisible(usable)
+    if usable:
+        ui.fill(box, [("", "不另外定（用模型的默认）")] + [(v, f"{model.effort_label(v)}（{v}）") for v in levels], effort.own(ai, a))
+        view.effort_note.setText("上级派活时给某一件事定了档位的，那件事照上级的来。它自己调了，这里会跟着变；你随时可以改回去。")
+    else:
+        view.effort_note.setText("" if ai is None else
+                                 f"思考程度：「{(ai.get('Name') or '')}」在「设置 → AI 接入」里固定成了「{model.effort_label(fixed)}」，这里改不了，"
+                                 "它自己和上级也调不了。想让它们来定，就把那里改成「不固定」。" if fixed else
+                                 "思考程度：" + (effort.rule(ai).why or "这个 AI 没有档位。"))
+    view.effort_note.setVisible(ai is not None)
+
+
+def refresh_compact(view):
+    """「什么时候压缩上下文」那一栏：只有 Claude Code、Codex 驱动的主体有（别的每次只带最近几轮和摘要）。"""
+    box = getattr(view, "compact_box", None)         # 代码刚重新载入、方框还是旧的时没有这一栏
+    a = view.shown
+    if box is None or a is None:
+        return
+    from wp.agents import context
+    ai = model.find_ai(view.k, a.get("AiId"))
+    usable = context.supports_compact(ai)
+    for w in (view.compact_label, box, view.compact_note):
+        w.setVisible(usable)
+    if not usable:
+        return
+    base = context.ai_compact(ai)
+    never = ("不主动压缩，等模型说太长了才压（一轮长了最费）" if context.direct(ai) else "快到模型上限才压缩（会话长了最费）")
+    items = ([("", f"不另外定（按「AI 接入」里的：{context.compact_text(base, ai)}）")]
+             + [(str(n), context.compact_text(n, ai)) for n in context.choices(ai)] + [("0", never)])
+    mine = a.get("CompactAt")
+    if isinstance(mine, int) and not any(x[0] == str(mine) for x in items):
+        items.insert(-1, (str(mine), context.compact_text(mine, ai)))
+    ui.fill(box, items, str(mine) if isinstance(mine, int) else "")
+    how = ("工作台把这一轮前面的工具往来整理成工作摘要，原文不再发送，最近一步原样留着。" if context.direct(ai)
+           else "它自己把前面的内容压缩成摘要接着干。")
+    view.compact_note.setText("它一轮里每用一次工具，都要把整段上下文再发一遍：压得早省额度，压得晚前后细节记得清。超过了就" + how
+                              + "它自己也可以调（调了这里会跟着变），上级派活时也可以给某一件事另定；你随时可以改回去。")
 
 
 def refresh_summaries(view):

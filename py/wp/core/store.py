@@ -89,7 +89,7 @@ def ensure(k):
     c = k.state["config"]
     c.setdefault("Version", CURRENT_VERSION)
     for key, default in (("DefaultAiId", ""), ("ViewAllDescendants", True), ("ShowThinking", True), ("DirectorId", ""),
-                         ("RequireReview", True), ("SendBackLimit", 10), ("SendBackUnlimited", False),
+                         ("RequireReview", True), ("SendBackLimit", 10), ("SendBackUnlimited", False), ("MaxSteps", 200),
                          ("ServersSectionAdded", False), ("SchedulesSectionAdded", False), ("TeamSplit", False),
                          ("SourceDir", "")):
         if c.get(key) is None:
@@ -107,6 +107,10 @@ def ensure(k):
         if ce.get(key) is None:
             ce[key] = default
     c["SendBackLimit"] = max(0, min(1000, int(c.get("SendBackLimit") or 0)))
+    try:
+        c["MaxSteps"] = max(0, min(100000, int(c.get("MaxSteps"))))        # 一轮最多连续用几次工具，0 = 不限（见 runner.max_steps）
+    except (TypeError, ValueError):
+        c["MaxSteps"] = 200
     for t in c["Schedules"]:
         t.setdefault("Days", [])
     for s in c["Sections"]:
@@ -241,11 +245,48 @@ def _refresh_default(c):
 # ───────────────────────── 写 ─────────────────────────
 
 _save_lock = threading.Lock()
+_encode = json.JSONEncoder(ensure_ascii=False).encode
+WRITE_DEPTH = 4             # 这几层以内一项一行地写（设置 → Agents → 每个主体 → Messages），再往里每一项整个编成一行
+RETRY_MS = 5000             # 存失败了过多久再试
+
+
+def write_json(path, value):
+    """
+    把设置边编边写进文件（2026-12-23）。以前先 json.dumps 成一整段再写：聊天记录多了 config.json 有二十几 MB，
+    里面有 emoji 时 Python 的字符串每个字占 4 字节，一次保存要临时占一百六七十 MB，电脑内存紧的时候就报 MemoryError
+    （而且在界面线程上，一次卡半秒）。现在一项一项编、一项一项写，只占一两 MB，也快一倍；读回来和以前完全一样。
+    外面几层照样缩进（每条聊天记录一行），所以还能看、能比较。
+    """
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        _write(f.write, value, 0)
+
+
+def _write(put, value, depth):
+    pad = "\n" + "  " * (depth + 1)
+    if depth < WRITE_DEPTH and isinstance(value, dict) and value and all(isinstance(x, str) for x in value):
+        put("{")
+        first = True
+        for key, item in value.items():
+            put(("" if first else ",") + pad + _encode(key) + ": ")
+            _write(put, item, depth + 1)
+            first = False
+        put("\n" + "  " * depth + "}")
+    elif depth < WRITE_DEPTH and isinstance(value, list) and value:
+        put("[")
+        first = True
+        for item in value:
+            put(("" if first else ",") + pad)
+            _write(put, item, depth + 1)
+            first = False
+        put("\n" + "  " * depth + "]")
+    else:
+        put(_encode(value))
 
 
 def save(k):
     """把设置写回 config.json（先写临时文件再替换，写到一半断电也不会坏）。可以在任何线程里调用：都转到界面线程去写，
-    免得后台线程在写的时候，界面正好在改设置。"""
+    免得后台线程在写的时候，界面正好在改设置。
+    存失败了（比如电脑内存不够）：过 RETRY_MS 再试一次；接连失败只报第一次，不每次都往「问题」栏和 errors.log 里加一条。"""
     if threading.get_ident() != k.main_thread:
         k.ui(lambda: save(k))
         return
@@ -253,15 +294,43 @@ def save(k):
     if c is None:
         return
     folder = data_dir()
+    tmp = config_path().with_suffix(".json.tmp")
     with _save_lock:
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            text = json.dumps(c, ensure_ascii=False, indent=2)
-            tmp = config_path().with_suffix(".json.tmp")
-            tmp.write_text(text, encoding="utf-8")
+            write_json(tmp, c)
             os.replace(tmp, config_path())
         except Exception:
-            k.report(sys.exc_info(), "保存设置")
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            failing = k.runtime.get("save_failing")
+            if not failing:
+                k.runtime["save_failing"] = True
+                k.report(sys.exc_info(), f"保存设置（没存上，{RETRY_MS // 1000} 秒后会自动再试；改动都还在，没有丢）")
+            _retry(k)
+            return
+    if k.runtime.pop("save_failing", None):
+        try:
+            k.window.toast("设置又能保存了：刚才没存上的改动都已经存好。")
+        except Exception:
+            pass
+
+
+def _retry(k):
+    if k.runtime.get("save_retry"):
+        return
+    try:
+        from PySide6 import QtCore
+    except Exception:
+        return
+    k.runtime["save_retry"] = True
+
+    def again():
+        k.runtime.pop("save_retry", None)
+        save(k)
+    QtCore.QTimer.singleShot(RETRY_MS, again)
 
 
 def save_soon(k, ms=800):
@@ -283,7 +352,7 @@ def backup_panel(k) -> str:
     folder = data_dir() / "panel-backups"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"config-{time.strftime('%Y%m%d-%H%M%S')}-{int(time.time() * 1000) % 1000:03d}.json"
-    target.write_text(json.dumps(k.state["config"], ensure_ascii=False, indent=2), encoding="utf-8")
+    write_json(target, k.state["config"])
     for old in sorted(folder.glob("config-*.json"), reverse=True)[20:]:
         try:
             old.unlink()

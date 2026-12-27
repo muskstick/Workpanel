@@ -5,6 +5,9 @@
 直接看它们发出去的请求里带的是哪一档：
 · 没选：工作台什么都不加（Claude Code 的“环境变量”里自己写了的照用）；选了：就是选的那一档，盖过环境变量里写的；
 · 普通 API：每个模型只给它真正有的档位，参数按那一家的写法发；没有档位的什么都不发；对方不认时说清楚去哪里改；
+· 主体自己调自己的档位（set_effort）：记在主体身上，不动 AI 接入；直接接入的模型下一步就生效，Codex、Claude Code 下一次开口生效；
+  上级给那一件事定的优先；用户在 AI 接入里固定了就没有这个工具；「AI 明细」里看得到、改得回去；
+· 上级派活、打回时给这一件事定思考程度：只管这一件事；用户自己定过档位的以用户的为准；写错了不派；看得见；
 · DeepSeek：带工具的请求要把思考内容带回去（这里有一个照它官方文档来的小假服务：缺了就回 400。真的服务 2026-12-16 实测没这么严）；
 · 设置页：只列这个模型有的档位，没有的说明原因；选了就存、列表第二行写出来；写错的值当没选。
 找不到哪个程序就跳过哪一段（WORKPANEL_CLAUDE_EXE、WORKPANEL_CODEX_EXE 可以指定）。
@@ -18,6 +21,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -155,9 +159,98 @@ try:
         pump(0.3)
         return [b for b in bodies()[before:] if text in json.dumps(b, ensure_ascii=False)]
 
+    # ───────── 上级给这一件事定思考程度 ─────────
+    from wp.agents import run_context, tools as agent_tools
+    mock_ai = lambda i, **more: dict({"Id": i, "Name": i, "Protocol": "openai", "BaseUrl": f"http://127.0.0.1:{PORT}/v1", "Model": "mock",      # noqa: E731
+                                      "Enabled": True, "SupportsTools": True}, **more)
+    c["Ais"] += [mock_ai("m-boss"), mock_ai("m-free"), mock_ai("m-fixed", Effort="low"), mock_ai("m-three", Model="glm-5.4"), mock_ai("m-none", Model="glm-5.1")]
+    boss = model.new_agent("老板", AiId="m-boss")
+    free, pinned, three_, none_ = (model.new_agent(n, AiId=i, ParentId=boss["Id"]) for n, i in
+                                   (("自由的", "m-free"), ("定死的", "m-fixed"), ("三档的", "m-three"), ("没档的", "m-none")))
+    c["Agents"] += [boss, free, pinned, three_, none_]
+    c["RequireReview"] = False
+
+    def tell(level, sub, task):
+        """老板派一件活；返回 (下级那边的请求里的档位, 老板自己的请求里的档位, 交回老板的话)。"""
+        n = len(bodies())
+        ask(boss, f"CMD-TELL-EFFORT:{level}:{sub['Name']}:{task}")
+        mine, theirs = [], []
+        for b in bodies()[n:]:
+            (theirs if b["messages"][-1]["role"] == "user" and "交给你的任务】" in json.dumps(b["messages"][-1], ensure_ascii=False) else mine).append(b.get("reasoning_effort"))
+        return theirs, mine, next((json.dumps(m, ensure_ascii=False) for b in reversed(bodies()[n:]) for m in b["messages"] if m.get("role") == "tool"), "")
+    theirs, mine, back = tell("high", free, "动脑的活")
+    check(theirs == ["high"] and set(mine) == {None} and "思考程度" not in back, f"boss: the subordinate thinks as hard as the boss said, the boss itself does not change ({theirs} / {mine})")
+    first = next(m for m in free["Messages"] if m.get("Role") == "user")
+    check(first.get("Effort") == "high" and "Effort" not in next(m for m in boss["Messages"] if m.get("Role") == "user"), "boss: the task message remembers the level")
+    check(any("把任务交给「自由的」（思考：高）" in (m.get("Content") or "") for m in boss["Messages"]), "boss: the boss's line says which level it chose")
+    got = [b.get("reasoning_effort") for b in ask(free, "直接跟它说话")]
+    check(got == [None] and not next(a for a in c["Ais"] if a["Id"] == "m-free").get("Effort"), f"boss: it was for that task only ({got})")
+    theirs, _, back = tell("max", pinned, "用户定死的")
+    check(theirs == ["low"] and "用户已经把它的思考程度定成「低」" in back, f"boss: a level the user fixed always wins, and the boss is told ({theirs})")
+    theirs, _, back = tell("medium", three_, "没有中档")
+    check(theirs == ["high"] and "没有「中」这一档" in back and "「高」" in back, f"boss: a level the model lacks becomes the nearest one, and the boss is told ({theirs})")
+    theirs, _, back = tell("high", none_, "没有档位")
+    check(theirs == [None] and "没有思考档位" in back, f"boss: a model without levels just works as usual ({theirs})")
+    n = len(none_["Messages"])
+    theirs, _, back = tell("turbo", none_, "写错了")
+    check(theirs == [] and len(none_["Messages"]) == n and "effort 只能是" in back, "boss: a level that does not exist is refused, the task is not sent")
+    prompt = runner.system_prompt(k, boss, agent_tools.definitions(k, boss))
+    check("「自由的」（思考程度你派活时可以定：low / medium / high / xhigh / max）" in prompt and "「定死的」（思考程度用户定成「低」）" in prompt
+          and "「三档的」（思考程度你派活时可以定：low / high / max）" in prompt and "「没档的」\n" in prompt, "boss: it knows whose level it may choose, and from which")
+    kimi = {"Id": "kk", "Protocol": "claude-code", "PlanMode": True, "Model": "k3.1-pro"}
+    secret.put(kimi, "Env", "CLAUDE_CODE_EFFORT_LEVEL=high")
+    check(efforts.for_task(kimi, "low")[0] == "" and efforts.for_task({"Protocol": "claude-code"}, "low") == ("low", "")
+          and efforts.for_task({"Protocol": "acp"}, "low")[0] == "" and efforts.parse("最高") == ("max", True), "boss: Claude Code's environment box counts as fixed by the user")
+
+    # ───────── 主体自己调自己的档位 ─────────
+    names_of = lambda a_: {t["name"] for t in agent_tools.definitions(k, a_)}      # noqa: E731
+    check("set_effort" in names_of(free) and "set_effort" in names_of(three_) and "set_effort" not in names_of(pinned)
+          and "set_effort" not in names_of(none_), "self: the tool is there unless the user fixed the level or the model has none")
+    got = [b.get("reasoning_effort") for b in ask(free, "CMD-SET-EFFORT:high")]
+    free_ai = next(a for a in c["Ais"] if a["Id"] == "m-free")
+    check(got == [None, "high"] and free.get("Effort") == "high" and not free_ai.get("Effort"),
+          f"self: an API agent raises its own level and its very next step uses it; the AI access is untouched ({got})")
+    check(any("调自己的思考程度：高" in (m.get("Content") or "") and "把自己的思考程度调成「高」" in (m.get("Content") or "") for m in free["Messages"]),
+          "self: its chat shows what it did")
+    got = [b.get("reasoning_effort") for b in ask(free, "下一句")]
+    check(got == ["high"], f"self: it stays that way on the next turn ({got})")
+    theirs, _, back = tell("low", free, "上级定了低")
+    check(theirs == ["low"] and free.get("Effort") == "high", f"self: what the boss sets for a task wins for that task ({theirs})")
+    free_ai["Effort"] = "low"
+    got = [b.get("reasoning_effort") for b in ask(free, "用户定死了")]
+    check(got == ["low"] and "set_effort" not in names_of(free), f"self: once the user fixes the level, that is what counts and the tool is gone ({got})")
+    free_ai["Effort"] = ""
+    got = [b.get("reasoning_effort") for b in ask(free, "CMD-SET-EFFORT:default")]
+    check(got == ["high", None] and "Effort" not in free, f"self: “default” takes it back to the model's own ({got})")
+    out = agent_tools.execute_full(k, three_, "set_effort", {"level": "medium"}, run_context.RunContext(k))
+    check(not out["is_error"] and three_.get("Effort") == "high" and "没有「中」这一档" in out["text"], f"self: a level the model lacks becomes the nearest one ({out['text'][:50]})")
+    out = agent_tools.execute_full(k, three_, "set_effort", {"level": "turbo"}, run_context.RunContext(k))
+    check(out["is_error"] and three_.get("Effort") == "high", "self: a level that does not exist changes nothing")
+    out = agent_tools.execute_full(k, pinned, "set_effort", {"level": "high"}, run_context.RunContext(k))
+    check(out["is_error"] and "Effort" not in pinned, "self: an agent whose level the user fixed cannot change it even by guessing the tool")
+    three_.pop("Effort", None)
+
+    # 打回重做：不另外定就还用那一档，也可以调高
+    c["RequireReview"] = True
+    ctx = run_context.RunContext(k)
+    done = {}
+
+    def review():
+        for key, name_, args in (("a", "delegate_task", {"agent": "自由的", "task": "要验收的活", "effort": "low"}), ("b", "send_back", {"agent": "自由的", "problems": "再改改"}),
+                                 ("c", "send_back", {"agent": "自由的", "problems": "想深一点", "effort": "max"})):
+            n_ = len(bodies())
+            out = agent_tools.execute_full(k, boss, name_, args, ctx)
+            done[key] = (out["is_error"], [b.get("reasoning_effort") for b in bodies()[n_:]      # 整理进展摘要的请求另算（见 test_context）
+                                           if "【要整理进去的对话】" not in json.dumps(b, ensure_ascii=False)])
+    t = threading.Thread(target=review)
+    t.start()
+    while t.is_alive():
+        pump(0.05)
+    check(done == {"a": (False, ["low"]), "b": (False, ["low"]), "c": (False, ["max"])}, f"boss: sent back, it keeps the level unless the boss raises it ({done})")
+    c["RequireReview"] = False
+
     # ───────── 照 DeepSeek 官方规矩来的小假服务：真的跑一轮“想 → 用工具 → 再想 → 回答”，再聊一轮 ─────────
     import http.server
-    import threading
     seen, refuse = [], []
 
     class DeepSeek(http.server.BaseHTTPRequestHandler):
@@ -240,6 +333,20 @@ try:
             got = effort(ask(agent, f"EFFORT-CX-{level}"))
             check(got and all(x == level for x in got), f"codex: “{level}” is what it asks the model for ({got})")
         ai["Effort"] = ""
+        got = effort(ask(agent, "CMD-SET-EFFORT:xhigh"))
+        said = next((m.get("Content") or "" for m in reversed(agent["Messages"]) if "调自己的思考程度" in (m.get("Content") or "")), "")
+        check(agent.get("Effort") == "xhigh" and got and "xhigh" not in got, f"self: a Codex agent can set its level; this turn keeps the old one ({got} | {said[:40]})")
+        got = effort(ask(agent, "EFFORT-CX-OWN"))
+        check(got and all(x == "xhigh" for x in got), f"self: …and from its next turn Codex really thinks at that level ({got})")
+        agent.pop("Effort", None)
+        before = len(bodies())
+        bossy = model.new_agent("派活给扣得克斯的", AiId="api-boss")
+        c["Ais"].append({"Id": "api-boss", "Name": "接口", "Protocol": "openai", "BaseUrl": f"http://127.0.0.1:{PORT}/v1", "Model": "mock", "Enabled": True, "SupportsTools": True})
+        c["Agents"].append(bossy)
+        agent["ParentId"] = bossy["Id"]
+        ask(bossy, "CMD-TELL-EFFORT:high:扣得克斯:CX-BY-BOSS")
+        got = [(b.get("reasoning") or {}).get("effort") for b in bodies()[before:] if b.get("input") and "CX-BY-BOSS" in json.dumps(b["input"], ensure_ascii=False)]
+        check(got and all(x == "high" for x in got) and ai["Effort"] == "", f"boss: a Codex subordinate thinks as hard as its boss said for this task ({got})")
         got = effort(ask(agent, "EFFORT-CX-BACK"))
         check(got == base, f"codex: back to nothing chosen → the default again ({got})")
 
@@ -260,6 +367,15 @@ try:
         base = effort(ask(agent, "EFFORT-CC-NONE"))
         print("      claude code, nothing chosen:", base)
         check(bool(base), f"claude code: it answers with nothing chosen ({base})")
+        agent["Effort"] = "max"
+        got = effort(ask(agent, "EFFORT-CC-OWN"))
+        check(got and all(x == "max" for x in got), f"self: a Claude Code agent with its own level really uses it ({got})")
+        agent.pop("Effort", None)
+        agent["ParentId"] = boss["Id"]
+        before = len(bodies())
+        ask(boss, "CMD-TELL-EFFORT:xhigh:克劳德:CC-BY-BOSS")
+        got = [(b.get("output_config") or {}).get("effort") for b in bodies()[before:] if "system" in b and "CC-BY-BOSS" in json.dumps(b["messages"], ensure_ascii=False)]
+        check(got and all(x == "xhigh" for x in got) and not ai.get("Effort"), f"boss: a Claude Code subordinate thinks as hard as its boss said for this task ({got})")
         for level in ("low", "xhigh", "max"):
             ai["Effort"] = level
             got = effort(ask(agent, f"EFFORT-CC-{level}"))
@@ -316,6 +432,47 @@ try:
     c["Ais"].append(ext)
     view.select(ext)
     check(row.isHidden(), "settings: an external agent has no such row")
+    # 「AI 明细」里的那一栏、聊天框抬头
+    from wp.ui import board as boards  # noqa: E402
+    from wp.ui.team import focus as focuses  # noqa: E402
+    team_sec = next(s for s in c["Sections"] if any(model.kind_of(w) == "Org" for w in s["Widgets"]))
+    c["Ais"].append(mock_ai("m-free"))
+    c["Ais"].append(mock_ai("m-fixed", Effort="low"))
+    c["Agents"] += [free, pinned]
+    tb = boards.Board(k, team_sec)
+    tb.resize(1500, 950)
+    tb.show()
+    pump(0.4)
+    focuses.get(k, team_sec).select(free)
+    pump(0.3)
+    ebox = tb.findChild(QtWidgets.QComboBox, "AgentEffortBox")
+    enote = tb.findChild(QtWidgets.QLabel, "AgentEffortNote")
+    check(ebox is not None and not ebox.isHidden() and ebox.count() == 6 and ebox.currentData() in ("", None),
+          "detail: an agent has its own 思考程度 row, on “不另外定” to begin with")
+    agent_tools.execute_full(k, free, "set_effort", {"level": "xhigh"}, run_context.RunContext(k))
+    pump(0.4)
+    check(ebox.currentText().startswith("很高"), f"detail: when the agent changes its own level, the row follows ({ebox.currentText()})")
+    ebox.setCurrentIndex(0)
+    pump(0.4)
+    check("Effort" not in free and "不另外定" in (Path(store.data_dir()) / "audit.log").read_text(encoding="utf-8"), "detail: the user can put it back, and that is in audit.log")
+    ebox.setCurrentIndex(ebox.findText("高（high）"))
+    pump(0.3)
+    check(free.get("Effort") == "high", "detail: …or give the agent a level of its own")
+    focuses.get(k, team_sec).select(pinned)
+    pump(0.3)
+    check(ebox.isHidden() and "固定成了「低」" in enote.text(), f"detail: fixed in the AI access → the row is replaced by the reason ({enote.text()[:40]})")
+    from wp.ui.widgets import chat as chats  # noqa: E402
+    chat_sec = next(s for s in c["Sections"] if any(model.kind_of(x) == "Chat" for x in s["Widgets"]))
+    cb = boards.Board(k, chat_sec)
+    cb.show()
+    pump(0.3)
+    cview = cb.findChild(QtWidgets.QWidget, "ChatWidget")
+    cview.show_agent(free)
+    check("思考：高（它自己的档位）" in cview.info._full, f"chat: the header says how hard it thinks now ({cview.info._full})")
+    cview.show_agent(pinned)
+    check("思考：低" in cview.info._full and "它自己的档位" not in cview.info._full, "chat: …a fixed level is shown without that remark")
+    free.pop("Effort", None)
+
     saved = json.loads((Path(store.data_dir()) / "config.json").read_text(encoding="utf-8")) if not store.save(k) else {}
     check(next(a for a in saved["Ais"] if a["Id"] == "s1").get("Effort") == "xhigh", "settings: it is in config.json")
 

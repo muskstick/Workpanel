@@ -368,6 +368,7 @@ def _handle(session, message, conn_gone, calls):
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             ev = calls.pop(json.dumps(params.get("requestId")), None)
             if ev is not None:
+                ev.reason = params.get("reason") if isinstance(params.get("reason"), str) else ""
                 ev.set()
         return None
 
@@ -423,6 +424,20 @@ def _handle(session, message, conn_gone, calls):
         return error(-32603, str(ex))
 
 
+def timed_out(reason) -> bool:
+    """对方放弃这次调用的原因是“等太久了”（MCP 的超时是 -32001 Request timed out）。用户打断时原因是别的。"""
+    r = (reason or "").lower()
+    return "timed out" in r or "timeout" in r or "-32001" in r
+
+
+def waited_text(seconds) -> str:
+    if seconds >= 3600:
+        span = f"{seconds / 3600:.1f}".rstrip("0").rstrip(".") + " 小时"
+    else:
+        span = f"{max(1, round(seconds / 60))} 分钟"
+    return f"交代这件事的上级那边等了 {span}，超过了它自己的等待时限，不再等这件事的结果（不是用户打断的）"
+
+
 class _CallCtx:
     """一次调用自己的 RunContext：停止开关是这次调用的（这一轮没了或者对方放弃了就停），别的都照这一轮的。"""
 
@@ -451,10 +466,13 @@ def _execute(session, name, args, call_cancel, conn_gone):
     call_ctx = step() if step is not None else _CallCtx(parent, threading.Event())
     cancel = call_ctx.cancel
     finished = threading.Event()
+    started = time.monotonic()
 
     def watch():
         while not finished.is_set():
             if session.gone.is_set() or call_cancel.is_set() or conn_gone.is_set():
+                if call_cancel.is_set() and not session.gone.is_set() and timed_out(getattr(call_cancel, "reason", "")):
+                    cancel.why = waited_text(time.monotonic() - started)     # 下级停下时记的原因（见 runner）
                 cancel.set()
                 break
             finished.wait(0.2)

@@ -85,6 +85,20 @@ class DetailView(QtWidgets.QWidget):
         lay.addWidget(ui.label("由哪个 AI 驱动", kind="field"))
         self.ai_box = ui.combo("AiBox")
         lay.addWidget(self.ai_box)
+        # 这个主体自己的思考档位（主体的 "Effort"）：它自己能用 set_effort 调，你也可以在这里定、改回去
+        self.effort_label = ui.label("思考程度（这个主体平时想多深；它自己觉得需要时也可以调）", kind="field")
+        lay.addWidget(self.effort_label)
+        self.effort_box = ui.combo("AgentEffortBox")
+        lay.addWidget(self.effort_box)
+        self.effort_note = ui.note("", "AgentEffortNote")
+        lay.addWidget(self.effort_note)
+        # 什么时候压缩上下文（主体的 "CompactAt"；外部智能体没有）：它自己能用 set_compact 调，你也可以在这里定
+        self.compact_label = ui.label("什么时候压缩上下文（一轮里超过这么多，就把前面的内容压缩成摘要）", kind="field")
+        lay.addWidget(self.compact_label)
+        self.compact_box = ui.combo("AgentCompactBox")
+        lay.addWidget(self.compact_box)
+        self.compact_note = ui.note("", "AgentCompactNote")
+        lay.addWidget(self.compact_note)
         lay.addWidget(ui.label("所属项目", kind="field"))
         self.project_box = ui.combo("ProjectBox")
         lay.addWidget(self.project_box)
@@ -217,6 +231,8 @@ class DetailView(QtWidgets.QWidget):
         self.name_box.editingFinished.connect(self.commit_name)
         self.role_box.textChanged.connect(self._role_edited)
         self.ai_box.currentIndexChanged.connect(self._ai_changed)
+        self.effort_box.currentIndexChanged.connect(self._effort_changed)
+        self.compact_box.currentIndexChanged.connect(self._compact_changed)
         self.project_box.currentIndexChanged.connect(self._project_changed)
         self.parent_box.currentIndexChanged.connect(self._parent_changed)
         self.create_sub_box.toggled.connect(self._create_sub_changed)
@@ -338,6 +354,39 @@ class DetailView(QtWidgets.QWidget):
         if a is None or self.loading:
             return
         a["AiId"] = ui.current_id(self.ai_box) or ""
+        self.changed(a, whole=True)
+
+    def _effort_changed(self, _i):
+        a = self.shown
+        if a is None or self.loading:
+            return
+        level = ui.current_id(self.effort_box) or ""
+        if level == (a.get("Effort") or ""):
+            return
+        if level:
+            a["Effort"] = level
+        else:
+            a.pop("Effort", None)
+        store.audit(self.k, a, "用户把它平时的思考程度设为" + (f"「{model.effort_label(level)}」" if level else "不另外定"), "已生效")
+        self.changed(a, whole=True)
+
+    def _compact_changed(self, _i):
+        from wp.agents import context
+        a = self.shown
+        if a is None or self.loading:
+            return
+        raw = ui.current_id(self.compact_box)
+        if raw is None:
+            return
+        value = int(raw) if raw != "" else None
+        if value == a.get("CompactAt"):
+            return
+        if value is None:
+            a.pop("CompactAt", None)
+        else:
+            a["CompactAt"] = value
+        ai = model.find_ai(self.k, a.get("AiId"))
+        store.audit(self.k, a, "用户把它什么时候压缩上下文设为" + (context.compact_text(value, ai) if value is not None else "不另外定"), "已生效")
         self.changed(a, whole=True)
 
     def _dir_edited(self, text):

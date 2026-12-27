@@ -4,6 +4,9 @@
 - rule(ai) -> Rule(levels, default, why)：levels 是这个模型真正有的档位（model.EFFORTS 里的几个）；空 = 它没有档位，why 说原因。
   设置页只列 levels 里的，免得选了一档、对方其实并到另一档去。
 - value(ai)：这次真正要发的那一档（""= 什么都不发）。存着的档位这个模型没有时（换过模型），往上找最近的一档。
+- for_task(ai, want)：上级派活、打回时给这一件事定的档位，用不用得上、按哪一档。用户自己选过档位的以用户的为准（见 fixed）。
+- 主体自己的档位（主体的 "Effort"：它用 set_effort 自己调的，或者用户在「AI 明细」里给它定的）：own(ai, agent)。
+  一轮真正用哪一档见 for_turn：AI 接入里固定的 > 上级给这一件事定的 > 主体自己的 > 模型的默认。
 - apply(ai, body)：普通 API 把它写进请求里：OpenAI 兼容接口是 reasoning_effort，Claude 格式的接口是 output_config.effort。
   Claude Code 用环境变量、Codex 用 turn/start 的 effort，在它们自己那里写，档位也从这里取。
 - replay(ai, tools)：以前的回答要不要把思考内容（reasoning_content）一起带回去。
@@ -15,7 +18,7 @@ import re
 from collections import namedtuple
 from urllib.parse import urlsplit
 
-from wp.core import model
+from wp.core import model, secret
 
 Rule = namedtuple("Rule", "levels default why")
 ALL = tuple(v for v, _ in model.EFFORTS)        # low medium high xhigh max
@@ -131,6 +134,69 @@ def value(ai) -> str:
         return want if levels else ""
     higher = [x for x in levels if ALL.index(x) > ALL.index(want)]
     return higher[0] if higher else levels[-1]
+
+
+def fixed(ai) -> str:
+    """用户自己给这个 AI 定死的档位：在「思考程度」里选的，或者写在 Claude Code 的“环境变量”里的。没定是空字符串。"""
+    v = value(ai)
+    if v or not model.is_claude_code(ai):
+        return v
+    for line in (secret.get(ai, "Env") or "").splitlines():
+        key, eq, text = line.partition("=")
+        if eq and key.strip().upper() == "CLAUDE_CODE_EFFORT_LEVEL":
+            return text.strip().lower()
+    return ""
+
+
+def parse(text):
+    """上级写的档位：英文、中文名都认。返回 (档位, 认不认得)；没写是 ("", True)。"""
+    t = str(text or "").strip().lower()
+    if t in ("", "default", "默认"):
+        return "", True
+    t = {name: v for v, name in model.EFFORTS}.get(t, t)
+    return (t, True) if t in ALL else ("", False)
+
+
+def for_task(ai, want):
+    """
+    上级给这一件事定了 want 这一档：返回 (真正要用的档位, 要告诉上级的一句话)。
+    档位为空 = 这一档用不上（用户已经定死了、这个模型没有档位），照这个 AI 平时的来；那句话为空 = 就是按它说的。
+    """
+    if not want or not ai:
+        return "", ""
+    mine = fixed(ai)
+    if mine:
+        return "", f"用户已经把它的思考程度定成「{model.effort_label(mine)}」，这次按用户定的来"
+    r = rule(ai)
+    if not r.levels:
+        return "", "它用的模型没有思考档位，这次按它自己的来"
+    got = value(dict(ai, Effort=want))
+    return got, "" if got == want else f"它的模型没有「{model.effort_label(want)}」这一档，这次用的是最近的「{model.effort_label(got)}」"
+
+
+def can_adjust(ai) -> bool:
+    """这个 AI 的档位还能不能另外定（上级定、主体自己调）：模型有档位，用户又没在 AI 接入里定死。"""
+    return bool(ai) and bool(rule(ai).levels) and not fixed(ai)
+
+
+def own(ai, agent) -> str:
+    """这个主体自己平时用的档位（核对过、用得上的）；没有或用不上是空字符串。"""
+    return for_task(ai, parse((agent or {}).get("Effort"))[0])[0]
+
+
+def for_turn(ai, agent, boss=""):
+    """这一轮用的那份 AI 设置：上级给这一件事定了（boss，已经核对过）就按上级的，不然按主体自己的；都没有就原样（固定的、默认的）。"""
+    level = boss or own(ai, agent)
+    return dict(ai, Effort=level) if ai and level else ai
+
+
+def boss_note(ai) -> str:
+    """写在上级看到的下级名单后面：这位的思考程度它能不能定、有哪几档。"""
+    if not ai or not rule(ai).levels:
+        return ""
+    mine = fixed(ai)
+    return (f"思考程度用户定成「{model.effort_label(mine)}」" if mine else
+            "思考程度你派活时可以定：" + " / ".join(rule(ai).levels))
 
 
 def apply(ai, body, claude):

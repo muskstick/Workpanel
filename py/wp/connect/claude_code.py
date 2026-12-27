@@ -282,6 +282,7 @@ def apply_plan(ai, env):
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 
 
+COMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"     # 上下文到多大就自己压缩（tokens，它认的最小是 10 万）
 EFFORT_ENV = "CLAUDE_CODE_EFFORT_LEVEL"         # 用环境变量、不用 --effort：旧一点的版本不认识那个参数会直接退出
 
 
@@ -298,9 +299,11 @@ def prepare_env(k, ai, exe, args):
     if is_own(k, exe):
         env["DISABLE_AUTOUPDATER"] = "1"
         env["DISABLE_INSTALLATION_CHECKS"] = "1"
-    # 派活给下级要等下级做完才返回，确认框也可能要等用户一会儿：两道时限都放宽到 1 小时（用户另设了的话按用户的）
-    env["MCP_TOOL_TIMEOUT"] = "3600000"
-    env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = "3600000"
+    # 派活给下级要等下级做完才返回，确认框也可能要等用户一会儿：两道时限都放宽到 24 小时（用户另设了的话按用户的）。
+    # 这是死时限，中途报进度也续不了；以前是 1 小时，下级做满 1 小时就被停掉、上级只好重派一次（2026-12-19 改）。
+    # 等的时候不发请求、不花 token，所以放宽没有额外花费。
+    env["MCP_TOOL_TIMEOUT"] = str(TOOL_WAIT_MS)
+    env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] = str(TOOL_WAIT_MS)
     if is_plan(ai):
         apply_plan(ai, env)
     proxy_env.apply(k, ai, env, claude_code=True)     # 这个 AI 单独设了代理的话，交给 Claude Code
@@ -308,7 +311,20 @@ def prepare_env(k, ai, exe, args):
         stdio_pipe.env_set(env, key, value)
     if effort.value(ai):            # 选了思考程度就按选的（盖过“环境变量”里写的）；没选就按环境变量，再没有就是模型的默认
         stdio_pipe.env_set(env, EFFORT_ENV, effort.value(ai))
+    # 上下文超过多少就让它自己压缩（AI 接入的「上下文」，见 wp.agents.context.compact_window）。“环境变量”一栏里也写了的
+    # （套餐预设常带一行 =1000000，意思只是“用满上限”）：取两个里小的那个。选了“快到上限才压缩”时只按环境变量里写的
+    window = _call_optional("context", "compact_window", ai, default=None)
+    if window:
+        written = next((v for key, v in _env_pairs(ai).items() if key.upper() == COMPACT_ENV), "")
+        try:
+            written = int(str(written).strip())
+        except ValueError:
+            written = 0
+        stdio_pipe.env_set(env, COMPACT_ENV, str(min(window, written) if written > 0 else window))
     return env
+
+
+TOOL_WAIT_MS = 24 * 3600 * 1000      # Claude Code 调工作台工具（派活、确认框）最多等多久；比 2^31 毫秒小，它的计时器才不会溢出
 
 
 def quick(k, ai, exe, *args, timeout=30):
@@ -494,6 +510,9 @@ def role_text(k, agent, tools, cwd):
         lines.append(arch.strip())
     if know.strip():
         lines.append(know.strip())
+    summary = _call_optional("context", "summary_section", k, agent, model.find_ai(k, agent.get("AiId")))     # 省 token 时：更早的对话的摘要
+    if summary.strip():
+        lines.append(summary.strip())
     lines.append("请用用户使用的语言回答。")
     return "\n".join(lines)
 
@@ -545,6 +564,17 @@ def clip(s, limit):
     return s[:limit] + "…" if len(s) > limit else s
 
 
+def _task_mode(ctx):
+    """上级给这件事定了只带之前的摘要（summary）或不带之前的内容（none）。"""
+    live = getattr(ctx, "live", None)
+    return getattr(live, "history", "") in ("summary", "none")
+
+
+def ai_client_usage(u):
+    """它结果里的 usage（Claude 的写法）→ {"Input", "Cached", "Output", "Reasoning"}，见 wp.agents.usage。"""
+    return importlib.import_module("wp.connect.ai_client").claude_usage(u)
+
+
 def s_(v) -> str:
     return v if isinstance(v, str) else ""
 
@@ -574,7 +604,11 @@ def run_turn(k, agent, ai, prompt, ctx, on_event, from_agent=None):
     emit = _safe(k, on_event)
     if from_agent is None:
         from_agent = getattr(ctx, "from_agent", None)       # 引擎的 RunContext：把这件事交下来的上级
-    resume = (agent.get("AcpSessionId") or "") if agent.get("AcpSessionAi") == ai.get("Id") else ""
+    # 省 token（AI 接入里选的，见 wp.agents.context）：不接着它自己的会话，每次开新的，最近几轮原话写在话前面
+    lean = bool(_call_optional("context", "lean", ai, default=False))
+    # 上级让它这件事只带之前的摘要 / 不带之前的内容：这件事单独开新会话做，它原来的会话不动（见 wp.agents.context）
+    lean = lean or _task_mode(ctx)
+    resume = (agent.get("AcpSessionId") or "") if agent.get("AcpSessionAi") == ai.get("Id") and not lean else ""
     try:
         try:
             return _turn(k, agent, ai, prompt, ctx, emit, from_agent, resume)
@@ -598,6 +632,10 @@ def _turn(k, agent, ai, prompt, ctx, emit, from_agent, resume):
     if not exe:
         raise RuntimeError(NOT_FOUND)
     cwd = workspace(k, agent)
+    lead = ""
+    if not resume and (_call_optional("context", "lean", ai, default=False) or _task_mode(ctx)):
+        # 要在写它的说明（role.txt，里面有进展摘要）之前：到了该整理的时候，先把更早的对话整理进摘要
+        lead = importlib.import_module("wp.agents.context").prompt_prefix(k, agent, ai, cancel, getattr(ctx, "live", None))
     own = fence.work_dir_of(agent)
     # 工作目录本身就在禁区里面的话，它什么都碰不了，干脆说清楚（给没有文件权限的主体准备的那个空文件夹除外）
     if own and own.lower() == cwd.lower() and fence.fence_of(k, cwd):
@@ -659,6 +697,7 @@ def _turn(k, agent, ai, prompt, ctx, emit, from_agent, resume):
 
         # 第一条也不等它写完就开始读：交下来的任务可能很长，它一启动就往外输出的话，同样会互相等着。
         first = f"【上级「{from_agent.get('Name')}」交给你的任务】\n{prompt}" if from_agent else prompt
+        first = lead + first
         send(user_message(with_attachments(first, getattr(ctx, "attachments", None))))
 
         service = plan_host(ai) if is_plan(ai) else "Claude"
@@ -760,6 +799,12 @@ def _turn(k, agent, ai, prompt, ctx, emit, from_agent, resume):
             if r is None:
                 continue
             result = r
+            # 这一段真实用了多少（插过话时只算最后一段）：见 wp.agents.usage
+            used = ai_client_usage(r.get("usage"))
+            if used:
+                if isinstance(r.get("num_turns"), int):
+                    used["Requests"] = r["num_turns"]       # 它这一段发了几次请求
+                emit("usage", used)
             busy = False
             cut_last = turn.cutting and s_(r.get("subtype")) == "error_during_execution"
             turn.cutting = False
@@ -832,7 +877,7 @@ def _turn(k, agent, ai, prompt, ctx, emit, from_agent, resume):
 
         # 记下它那边的会话编号，下一轮接着聊
         session = s_(result.get("session_id"))
-        if session:
+        if session and not _task_mode(ctx):         # 单独开的新会话只管这件事，不顶替它原来的会话
             agent["AcpSessionId"] = session
             agent["AcpSessionAi"] = ai.get("Id")
             store.save(k)
@@ -871,6 +916,76 @@ def _turn(k, agent, ai, prompt, ctx, emit, from_agent, resume):
 
 
 # ───────────────────────── 设置页用（实现在 claude_setup） ─────────────────────────
+
+def simple(k, ai, prompt, system="", cancel=None, agent=None, timeout=600):
+    """
+    发一段话、拿回一段文字（整理进展摘要用，见 wp.agents.context）：不给任何工具，不接着谁的会话。
+    在这个主体的专属空文件夹里开。出错抛 RuntimeError，停下抛 CancelledError。
+    """
+    exe = locate(k, ai) or locate(k, ai, refresh=True)
+    if not exe:
+        raise RuntimeError(NOT_FOUND)
+    cancel = cancel or threading.Event()
+    temp = Path(store.data_dir()) / "tmp" / ("cc-" + uuid.uuid4().hex)
+    temp.mkdir(parents=True, exist_ok=True)
+    rt = _rt(k)
+    process = None
+    try:
+        (temp / "settings.json").write_text(json.dumps(settings(k), ensure_ascii=False), encoding="utf-8")
+        (temp / "role.txt").write_text(system or "", encoding="utf-8")
+        args = ["-p", "--output-format", "json", "--strict-mcp-config", "--settings", str(temp / "settings.json"),
+                "--append-system-prompt-file", str(temp / "role.txt"), "--tools", ""]
+        if (ai.get("Model") or "").strip():
+            args += ["--model", ai["Model"].strip()]
+        proxy_env.ready(k, ai)
+        env = prepare_env(k, ai, exe, args)
+        cwd = fence.private_folder(k, agent) if agent else str(temp)
+        try:
+            process = subprocess.Popen([exe] + args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, creationflags=stdio_pipe.no_window_flags())
+        except OSError as e:
+            raise RuntimeError(f"启动 Claude Code 失败：{e.strerror or e}") from e
+        with rt["lock"]:
+            rt["alive"].add(process)
+        box = {}
+
+        def talk():
+            try:
+                box["out"] = process.communicate(prompt.encode("utf-8"))
+            except Exception as e:      # 被停下时管道断了
+                box["error"] = e
+        worker = threading.Thread(target=talk, name="claude-simple", daemon=True)
+        worker.start()
+        end = time.monotonic() + timeout
+        while worker.is_alive():
+            worker.join(0.2)
+            if cancel.is_set() or time.monotonic() > end:
+                stdio_pipe.kill_tree(process)
+                worker.join(5)
+                if cancel.is_set():
+                    raise CancelledError()
+                raise RuntimeError("Claude Code 太久没有回应。")
+        out, err = box.get("out") or (b"", b"")
+        result = None
+        for line in out.decode("utf-8", errors="replace").splitlines():
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(m, dict) and m.get("type") == "result":
+                result = m
+        if result is None:
+            raise RuntimeError("Claude Code 没有给出结果：" + clip(err.decode("utf-8", errors="replace") or out.decode("utf-8", errors="replace"), 300))
+        text = s_(result.get("result"))
+        if result.get("is_error"):
+            raise RuntimeError(clip(text or s_(result.get("subtype")) or "出错了", 300))
+        return text
+    finally:
+        if process is not None:
+            with rt["lock"]:
+                rt["alive"].discard(process)
+        shutil.rmtree(temp, ignore_errors=True)
+
 
 def test(k, ai):
     """不发任何消息、不花用量：只看程序在不在、是什么版本、登录了没有。返回 (ok, 说明)。套餐模式会真的问一句。"""

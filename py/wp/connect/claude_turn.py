@@ -244,6 +244,13 @@ class Turn:
             use_id = s_(m.get("tool_use_id"))
             reason = s_(m.get("decision_reason")) + " " + s_(m.get("message"))
             self.settle(use_id, "已拒绝（在工作目录之外）" if "--restricted" in reason else "已拒绝（权限规则不允许）", True, "拒绝")
+        elif sub == "compact_boundary":
+            # 它自己的上下文快满了，把前面的内容压缩成了摘要（auto：自动的；manual：有人让它压缩的）
+            meta = m.get("compact_metadata") if isinstance(m.get("compact_metadata"), dict) else {}
+            before = meta.get("pre_tokens")
+            size = f"（压缩前约 {before / 10000:.1f} 万 tokens）" if isinstance(before, (int, float)) and before > 0 else ""
+            self.emit("status", f"（Claude Code 的上下文到了该压缩的大小，它自己把前面的内容压缩成了摘要{size}，接着往下做。"
+                                "以后每一步带的上下文小多了；很早以前的细节它可能只记得个大概。）")
         elif sub == "api_retry":
             attempt = m.get("attempt")
             self.emit("status", f"（{self.service} 的服务暂时没有回应，正在重试，第 {attempt if attempt is not None else ''} 次…）")

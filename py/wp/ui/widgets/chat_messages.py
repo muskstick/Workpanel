@@ -15,6 +15,7 @@ import os
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from wp.agents import usage
 from wp.core import model
 from wp.ui import theme
 
@@ -314,7 +315,13 @@ class Bubble(QtWidgets.QWidget):
                     w.style().polish(w)
         sender = m.get("From") or ""
         who = "已撤回，它没有收到" if mine and m.get("Withdrawn") else "" if role == "tool" or mine else (
-            (f"「{sender}」找它商量" if m.get("Peer") else f"上级「{sender}」交给它的任务") if role == "user" else (m.get("AiName") or ""))
+            (f"「{sender}」找它商量" if m.get("Peer") else f"上级「{sender}」交给它的任务"
+             + (f" · 这件事的思考程度：{model.effort_label(m['Effort'])}" if m.get("Effort") else "")
+             + (f" · 最多用 {m['MaxSteps']} 次工具" if m.get("MaxSteps") else "")
+             + (f" · 之前的内容：{'只带摘要' if m['History'] == 'summary' else '不带'}" if m.get("History") in ("summary", "none") else "")
+             + (f" · {_compact_text(m['CompactAt'])}" if isinstance(m.get("CompactAt"), int) else "")) if role == "user" else (m.get("AiName") or ""))
+        if role == "assistant" and m.get("Usage"):          # 这一轮真实用了多少（对方报的，见 wp.agents.usage）
+            who = (who + " · " if who else "") + "这一轮用量：" + usage.label(m["Usage"])
         opened = show_thinking and self.owner.think_open(m)
         shown = (content, thinking if opened else "", show_thinking, opened, who)
         if shown != self._shown:
@@ -336,6 +343,11 @@ class Bubble(QtWidgets.QWidget):
             # 既没有正文、思考过程也不显示，也没有附件：整条不显示，免得留一个空气泡
             self.setVisible(bool(content) or show_thinking or self.atts is not None)
             self.setToolTip(_time_tip(m))
+
+
+def _compact_text(value):
+    from wp.agents import context
+    return context.compact_text(value)
 
 
 def _time_tip(m):

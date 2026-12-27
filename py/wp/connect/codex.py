@@ -47,7 +47,10 @@ DISABLED = ("shell_tool", "unified_exec", "view_image", "apps", "plugins", "remo
             "in_app_browser", "image_generation", "hooks", "tool_suggest", "skill_search", "skill_mcp_dependency_install",
             "workspace_dependencies", "worktrees", "realtime_conversation", "shell_snapshot", "sleep_tool")
 # agents.enabled=false：新版 Codex 自己的子智能体（spawn_agent 那一组“协作”工具）关掉——派活用工作台自己的 delegate_task。
-CONFIG = ('web_search="disabled"', 'history.persistence="none"', "check_for_update_on_startup=false", "agents.enabled=false")
+# include_permissions_instructions=false：它自己会在每次请求里加一段“sandbox_mode 是 read-only，只能读文件”。那只管它自带的工具（这里都关了，
+# 开会话时 sandbox 也故意是 read-only，免得它自带的改文件功能绕过工作台），可模型会当成自己什么都改不了，明明有工作台的 write_file 也不用。
+CONFIG = ('web_search="disabled"', 'history.persistence="none"', "check_for_update_on_startup=false", "agents.enabled=false",
+          "include_permissions_instructions=false")
 # 新版 Codex（0.17x 起）给模型列表里的模型都用“代码模式”（Code Mode）：工具不再一个一个交给模型，模型写一小段 JavaScript，
 # 在单独的 codex-code-mode-host 里运行（全新的 V8 隔离环境：没有 Node、不能读写文件、不能联网），程序里只能通过 tools.xxx(...)
 # 调用工具——也就是工作台交给它的那些（照样走 item/tool/call、照样把关），外加被拒绝的 apply_patch 和查时间之类无害的几个。
@@ -58,6 +61,9 @@ KILL_AFTER = 3               # 用户点“停止”：先请它停，这么多�
 CODEX_NOTE = ("【工作台说明】你在这里能用的只有工作台交给你的这些工具（见工具清单）。Codex 自带的运行命令、apply_patch 改文件等功能"
               "在这里都关掉了，调用会被拒绝：要改文件请用 edit_file 或 write_file，要运行命令请用 run_command（清单里有它们时）。"
               "工具清单里没有的事就是用户没有给你这项权限，请直接告诉用户。"
+              "Codex 自己的沙箱（sandbox_mode）是只读的：那只管 Codex 自带的那些功能，工作台的工具不受它限制。"
+              "你能不能改文件、能不能运行命令，只看上面工作台说的和工具清单：清单里有 write_file / edit_file / run_command，就是可以用，"
+              "不用等用户“开放写入权限”。以前的对话或摘要里说过“工作区只读、要开放写入权限”的，是把 Codex 的沙箱当成了工作台的权限，不用再管。"
               "如果你是在 exec 的程序里用 tools.xxx(...) 调用这些工具：读图片文件、下级汇报里附的图片，结果里会有单独一行以 "
               "data:image/ 开头的图片地址——要看这张图，就把那一行交给 image(...)；不要用 text(...) 把它输出，那样只会得到一长串字符。")
 
@@ -218,6 +224,10 @@ def server_args(ai):
         args += ["--disable", feature]
     for kv in CONFIG:
         args += ["-c", kv]
+    # 上下文超过多少就自己压缩（默认 15 万；主体自己、上级可以另定，见 wp.agents.context）。它一轮里每用一次工具都把整段再发一遍
+    window = importlib.import_module("wp.agents.context").compact_window(ai)
+    if window:
+        args += ["-c", f"model_auto_compact_token_limit={window}"]
     return args + extra_args(ai)
 
 
@@ -451,6 +461,8 @@ class _Turn:
         self.one_at_a_time = threading.Lock()
         self.steps = 0
         self.too_many = False
+        self.compacted_at = -10.0
+        self.requests = 0                   # 这一轮发了几次请求（见 wp.agents.usage）
         self.calls = {}                     # 正在执行的工具：id → 它这一步的停止开关
         self.calls_lock = threading.Lock()
 
@@ -493,16 +505,17 @@ class _Turn:
         try:
             self.steps += 1
             runner = _runner()
-            limit = getattr(runner, "MAX_STEPS", 40)
+            limit, by_boss = runner.steps_for(self.k, self.ctx)        # 0 = 不限；上级给这一件事另外定了就按上级的
             if self.gone.is_set():
                 outcome = {"text": "这一轮已经结束或被停止了，没有执行。", "is_error": True, "brief": "已作废（这一轮已结束）"}
             elif name not in self.names:
                 outcome = {"text": f"没有授权使用 {name}。如确实需要，请让用户在「AI 团队」里调整你的权限。", "is_error": True, "brief": "未授权"}
-            elif self.steps > limit:
-                outcome = {"text": f"这一轮已经连续操作了 {limit} 步，工作台让它先停在这里。", "is_error": True, "brief": "步数太多，没有执行"}
+            elif limit and self.steps > limit:
+                outcome = {"text": f"这一轮已经连续用了 {limit} 次工具，到了用户定的上限，工作台让它先停在这里。", "is_error": True,
+                           "brief": "到了工具次数的上限，没有执行"}
                 if not self.too_many:
-                    self.too_many = True
-                    self.emit("status", f"（这一轮已经连续操作了 {limit} 步，先停在这里。需要的话请让它继续。）")
+                    self.too_many = (limit, by_boss)
+                    self.emit("status", runner.steps_note(limit, by_boss))
                     self.interrupt()
             else:
                 if name not in PARALLEL:
@@ -574,7 +587,9 @@ class _Turn:
                 self.emit("thinking", "\n\n")
         elif method == "item/completed":
             item = params.get("item") if isinstance(params.get("item"), dict) else {}
-            if s_(item.get("type")) == "agentMessage":
+            if s_(item.get("type")) == "contextCompaction":
+                self.compacted()
+            elif s_(item.get("type")) == "agentMessage":
                 text = s_(item.get("text"))
                 if not self.streamed and text:
                     self.emit("text", text)
@@ -588,6 +603,16 @@ class _Turn:
                 self.emit("status", "（Codex 的服务暂时没有回应，正在重试…）")
             else:
                 self.error = error
+        elif method == "thread/compacted":        # 旧版 Codex 的说法（新版是上面的 contextCompaction）
+            self.compacted()
+        elif method == "thread/tokenUsage/updated":
+            # 这个会话到现在一共用了多少（每一轮都是新开的会话，所以就是这一轮的）：见 wp.agents.usage
+            total = (params.get("tokenUsage") or {}).get("total") if isinstance(params.get("tokenUsage"), dict) else None
+            if isinstance(total, dict) and isinstance(total.get("inputTokens"), int):
+                self.requests += 1              # 它每回一次（每次请求）报一次
+                self.emit("usage", {"Input": total["inputTokens"], "Cached": total.get("cachedInputTokens"),
+                                    "Output": total.get("outputTokens") or 0, "Reasoning": total.get("reasoningOutputTokens") or 0,
+                                    "Requests": self.requests})
         elif method == "turn/started":
             turn = params.get("turn") if isinstance(params.get("turn"), dict) else {}
             if turn.get("id"):
@@ -601,6 +626,14 @@ class _Turn:
                 self.error = turn["error"]
             return "completed"
         return None
+
+    def compacted(self):
+        """Codex 自己把这次的上下文压缩了一次（一轮里干得太久、装不下了）：会话里记一行。同一次的两种通知只记一次。"""
+        now = time.monotonic()
+        if now - self.compacted_at < 5:
+            return
+        self.compacted_at = now
+        self.emit("status", "（Codex 的上下文快满了，它自己把这一轮前面的内容压缩成了摘要，接着往下做。之前的细节它可能只记得个大概。）")
 
     def start(self, items):
         """开始新的一段（这一轮的第一段，或插话 / 提醒之后的下一段）。"""
@@ -634,7 +667,8 @@ def _turn(k, agent, ai, prompt, ctx, emit):
         ensure(k, agent, ctx)
     defs = tools.definitions(k, agent, ctx) or []
     names = {d["name"] for d in defs}
-    turns = runner._history(agent)
+    # 省 token（AI 接入里选的，见 wp.agents.context）：只原样带最近几轮，更早的写成进展摘要放进它的说明里
+    turns = runner._history(agent, importlib.import_module("wp.agents.context").prepare(k, agent, ai, cancel, getattr(ctx, "live", None)))
     if turns and turns[-1][0] == "user":
         earlier, current = turns[:-1], turns[-1][1]
     else:
@@ -710,6 +744,7 @@ def _turn(k, agent, ai, prompt, ctx, emit):
                 notes = list(held)
                 held.clear()
                 emit("break", None)
+                turn.steps = 0          # 用户插了话：方向变了，工具次数重新算（和直接接入的模型一样）
                 turn.start([{"type": "text", "text": steering.wrap(notes, stopped=turn.status == "interrupted")}])
                 steering.delivered(ctx, notes, emit)
                 continue
@@ -728,12 +763,62 @@ def _turn(k, agent, ai, prompt, ctx, emit):
             break
         if not turn.last_text and turn.status == "completed":
             emit("status", "（Codex 没有返回文字）")
-        return {"text": turn.last_text, "error": ""}
+        text = turn.last_text
+        if turn.too_many and getattr(ctx, "from_agent", None) is not None:
+            text += runner.steps_report(k, *turn.too_many)      # 替上级干活时被拦下了：让上级知道没做完
+        return {"text": text, "error": ""}
     finally:
         if turn is not None:
             turn.gone.set()
             turn.cut_calls()
         steering.back(ctx, held, emit)
+        _close(k, process, pipe)
+
+
+def simple(k, ai, prompt, system="", cancel=None, agent=None, timeout=600):
+    """
+    发一段话、拿回一段文字（整理进展摘要用，见 wp.agents.context）：不给工作台的工具，它自带的动手能力照样一律不批。
+    在这个主体的专属空文件夹里开（没给主体就是工作台给 Codex 的设置文件夹，只读）。出错抛 RuntimeError，停下抛 CancelledError。
+    """
+    exe = locate(k, ai) or locate(k, ai, refresh=True)
+    if not exe:
+        raise RuntimeError(NOT_FOUND)
+    cancel = cancel or threading.Event()
+    cwd = fence.private_folder(k, agent) if agent else home(k)
+    process, pipe, rpc = _launch(k, ai, exe, cwd)
+    try:
+        _hello(rpc, pipe, cancel)
+        params = {"cwd": cwd, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": True,
+                  "developerInstructions": system or ""}
+        if (ai.get("Model") or "").strip():
+            params["model"] = ai["Model"].strip()
+        started = rpc.call("thread/start", params, cancel=cancel) or {}
+        thread_id = s_((started.get("thread") or {}).get("id"))
+        if not thread_id:
+            raise RuntimeError("Codex 没能开始对话（没有给出会话编号）。")
+        turn = _Turn(k, agent or {}, ai, None, lambda kind, data: None, rpc, thread_id, set())
+        turn.start([{"type": "text", "text": prompt}])
+        end = time.monotonic() + timeout
+        while True:
+            if cancel.is_set():
+                raise CancelledError()
+            if time.monotonic() > end:
+                raise RuntimeError("Codex 太久没有回应。")
+            try:
+                message = rpc.inbox.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if message is None:
+                raise RuntimeError("Codex 意外退出了：" + clip(pipe.tail(), 600))
+            if "id" in message and "method" in message:
+                turn.on_request(message)
+                continue
+            if turn.on_notification(message) == "completed":
+                break
+        if turn.status == "failed" or (turn.error and turn.status != "completed"):
+            raise RuntimeError(friendly(turn.error))
+        return turn.last_text
+    finally:
         _close(k, process, pipe)
 
 
@@ -797,6 +882,7 @@ def _steer(turn, notes, held, emit, ctx):
             return
         try:
             turn.rpc.result(slot)
+            turn.steps = 0              # 用户插了话：工具次数重新算
             steering.delivered(ctx, notes, emit)
         except Exception:
             held.extend(notes)          # 这一段刚好结束了：等下一段开始时交给它

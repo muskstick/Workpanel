@@ -26,7 +26,8 @@ import sys
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from wp.agents import projects
+from wp.agents import context, projects, usage
+from wp.connect import effort
 from wp.core import model, store
 from wp.ui import dialogs, theme
 from wp.ui.widgets import chat_knowledge, chat_messages, pickers
@@ -523,6 +524,17 @@ class ChatView(QtWidgets.QWidget):
                 else f"由外部智能体 {name} 驱动" if model.is_external(ai)
                 else f"由 {name} 驱动")
         text += f" · 上级：{boss.get('Name')}" if boss else ""
+        level = effort.value(effort.for_turn(ai, a)) if ai is not None and not problem else ""
+        if level:                   # 它现在想多深：AI 接入里固定的，或者它自己的档位（它自己调的、你在「AI 明细」里定的）
+            text += f" · 思考：{model.effort_label(level)}" + ("" if effort.fixed(ai) else "（它自己的档位）")
+        if ai is not None and not problem:      # 每次交给它多少以前的聊天（AI 接入里选的，见 wp.agents.context）
+            try:
+                short = context.describe(k, a, ai)[0]
+            except Exception:
+                short = ""
+                k.report(sys.exc_info(), "算上下文大小")
+            text += " · " + short if short else ""
+            text += " · " + usage.short(a["LastUsage"]) if a.get("LastUsage") else ""      # 上一轮真实用了多少
         if self.project_only:
             p = self.project()
             text = (f"项目「{p.get('Name')}」 · " if p else "") + text
@@ -823,6 +835,7 @@ class ChatView(QtWidgets.QWidget):
             return
         a["Messages"].clear()
         a["AcpSessionId"] = ""          # 由外部智能体驱动时，让对方那边也从头开始，否则它还记得
+        context.forget(a)               # 省 token 时写的进展摘要也一起清掉
         store.save(self.k)
         self.k.bus.emit("messages-changed", a.get("Id"))
 

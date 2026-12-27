@@ -19,6 +19,27 @@ def _p(name, type_, description, required):
     return name, type_, description, required
 
 
+EFFORT_HELP = ("这件事要对方想多深，按难易来定：low = 简单、照着做的活；medium = 一般的活；high = 要动脑的活（写代码、分析、设计）；"
+               "xhigh / max = 很难、做错了代价又大的才用。越高越慢、越费用户的额度。拿不准就不填，用它平时的。"
+               "只管这一件事；用户自己给它定过档位的，以用户定的为准。")
+
+
+HISTORY_HELP = ("这件事要不要带上对方以前的对话。all（默认）= 照它平时的；summary = 以前的对话只给它一份摘要（省 token，"
+                "以前的细节它只记得个大概）；none = 以前的对话都不带，它只看这件事（和以前做过的事无关时最省）。"
+                "这件事本身的来回（任务、汇报、打回）总是带上，它的知识点和规范也照常带。对外部智能体不起作用。")
+COMPACT_HELP = ("这件事里对方的上下文超过多少 tokens 就把前面的内容压缩成摘要接着干：3万 / 5万 / 10万 / 15万 / 30万 / 50万，"
+                "或者“上限”（不主动压）。它每用一次工具都要把整段上下文再发一遍，压得早省额度，压得晚前后细节记得清。不填就照它自己的。"
+                "Claude Code、Codex 驱动的最少 10 万，直接接入的模型最少 2 万；外部智能体不起作用。")
+
+
+def _steps_help(k):
+    from wp.agents import runner
+    limit, cap = runner.max_steps(k), runner.boss_steps_cap(k)
+    return ("这件事最多让对方连续用几次工具（读一个文件、改一处、跑一条命令各算一次），到了它会被拦下、把没做完的情况告诉你。"
+            + (f"不填就是用户定的 {limit} 次；活很大时可以多给，最多 {cap}；小事可以给少一点。" if limit else "用户没有限制次数；想让小事别拖太久可以定一个。")
+            + "只对直接接入的模型和 Codex 起作用（Claude Code、外部智能体用自己的循环，工作台不数）。")
+
+
 def define(name, description, *params):
     props, required = {}, []
     for pname, ptype, pdesc, preq in params:
@@ -45,6 +66,10 @@ def team_tools(k, a):
                             "几件互不相干的事可以同时交给几位下级。下级还可以把任务再交给它自己的下级，最多往下传 " + str(MAX_DEPTH) + " 层。",
                             _p("agent", "string", "直接下级的名称", True),
                             _p("task", "string", "任务的完整描述：要做什么、背景、期望的结果", True),
+                            _p("effort", "string", EFFORT_HELP, False),
+                            _p("max_steps", "integer", _steps_help(k), False),
+                            _p("history", "string", HISTORY_HELP, False),
+                            _p("compact_at", "string", COMPACT_HELP, False),
                             _p("images", "array", IMAGES_HELP, False)))
     # 上级验收（用户在「团队设置」里打开的）：能派活的上级，还要能验收、打回下级的汇报
     if c.get("RequireReview") and any(t["name"] == "delegate_task" for t in tools):
@@ -56,6 +81,10 @@ def team_tools(k, a):
                             "同一件事打回的次数有上限，到了上限整件事会停下来交给用户。",
                             _p("agent", "string", "直接下级的名称", True),
                             _p("problems", "string", "哪里不行、要怎么改，写具体", True),
+                            _p("effort", "string", EFFORT_HELP + "打回时不填就和上次派这件事时一样；上次是想得不够才没做好的，可以调高一档。", False),
+                            _p("max_steps", "integer", _steps_help(k) + "打回时不填就和上次一样。", False),
+                            _p("history", "string", HISTORY_HELP + "打回时不填就和上次一样（这件事前面的来回总是带上）。", False),
+                            _p("compact_at", "string", COMPACT_HELP + "打回时不填就和上次一样。", False),
                             _p("images", "array", IMAGES_HELP, False)))
     # 用户允许它直接找的同事（「AI 明细」里勾的）：不经过上级，直接把话发给对方、拿回对方的回复
     allowed = peers(k, a)
@@ -240,6 +269,56 @@ def review_footer(k, item):
             + ("" if c.get("SendBackUnlimited") else f"（这件事已经打回 {item['send_backs']} 次，最多 {c.get('SendBackLimit', 10)} 次。）"))
 
 
+def _effort(k, target, text):
+    """上级给这一件事定的思考程度：(它要的档位, 真正要用的档位, 要告诉它的话)。写得不对时第一个是 None。"""
+    from wp.connect import effort
+    want, ok = effort.parse(text)
+    if not ok:
+        return None, "", f"effort 只能是 {'、'.join(effort.ALL)} 之一（或者不填），不认识「{tools_files.clip(text, 20)}」。"
+    level, said = effort.for_task(model.find_ai(k, target.get("AiId")), want)
+    return want, level, said
+
+
+def _steps(k, target, asked):
+    """上级给这一件事定的工具次数：(它要的, 真正用的, 要告诉它的话)。写得不对时第一个是 None；没定是 (0, 0, "")。"""
+    from wp.agents import runner
+    if asked is None:
+        return 0, 0, ""
+    if asked < 1:
+        return None, 0, "max_steps 要是一个大于 0 的整数（或者不填）。"
+    ai = model.find_ai(k, target.get("AiId"))
+    if model.is_external(ai):
+        return asked, 0, ("它由 Claude Code 驱动" if model.is_claude_code(ai) else "它由外部智能体驱动") + "，用的是自己的循环，工作台不数它的工具次数，max_steps 对它不起作用"
+    cap = runner.boss_steps_cap(k)
+    if cap and asked > cap:
+        return asked, cap, f"工具次数最多能给到 {cap}（用户定的 {runner.max_steps(k)} 次的 {runner.BOSS_STEPS_FACTOR} 倍），这次按 {cap} 来"
+    return asked, asked, ""
+
+
+def _context_choices(k, target, args, item=None):
+    """上级给这件事定的 history、compact_at：(history, compact 的值, 记下来的原话, 要告诉上级的话)。写得不对时 history 是 None。"""
+    from wp.agents import context
+    ai = model.find_ai(k, target.get("AiId"))
+    item = item or {}
+    raw_history = _s(args, "history") or item.get("history") or ""
+    mode, ok = context.parse_history(raw_history)
+    if not ok:
+        return None, None, {}, f"history 只能是 all、summary、none 之一（或者不填），不认识「{tools_files.clip(raw_history, 20)}」。"
+    raw_compact = _s(args, "compact_at") or item.get("compact") or ""
+    value, ok = context.parse_compact(raw_compact, context.DIRECT_MIN)
+    if not ok:
+        return None, None, {}, f"compact_at 写成 5万、10万、15万、30万 这样的大小，或者“上限”（或者不填）。不认识「{tools_files.clip(raw_compact, 20)}」。"
+    notes = []
+    if mode != "all" and ai is not None and ai.get("Protocol") == "acp":
+        notes.append("它由外部智能体驱动，以前的对话由它自己管，history 对它不起作用")
+        mode = "all"
+    if value is not None:
+        value, said = context.for_task(ai, value)
+        if said:
+            notes.append(said)
+    return mode, value, {"history": mode if mode != "all" else "", "compact": raw_compact if value is not None else ""}, "；".join(notes)
+
+
 def delegate(k, a, args, ctx):
     from wp.agents import run_context, runner
     target = team_util.by_name(k, _s(args, "agent"))
@@ -255,19 +334,35 @@ def delegate(k, a, args, ctx):
     if review and last is not None and last["awaiting"]:
         return tools_files.fail(f"「{name}」上一次的汇报你还没有验收：先用 accept_report 验收通过，或用 send_back 打回，再交新的任务给它。",
                                 "上一次还没验收")
+    want, level, said = _effort(k, target, _s(args, "effort"))
+    if want is None:
+        return tools_files.fail(said + "任务没有交出去。", "思考程度写得不对")
+    asked, steps, said2 = _steps(k, target, tools_files._int(args, "max_steps"))
+    if asked is None:
+        return tools_files.fail(said2 + "任务没有交出去。", "工具次数写得不对")
+    history, compact, keep, said3 = _context_choices(k, target, args)
+    if history is None:
+        return tools_files.fail(said3 + "任务没有交出去。", "写得不对")
+    said = "；".join(x for x in (said, said2, said3) if x)
     atts, error = _sender_images(k, a, args)
     if atts is None:
         return tools_files.fail(error + "。任务没有交出去。", "图片附不上")
+    since = model.now_text()            # 这件事从这一刻算起（打回时“这件事前面的来回”从这里开始）
     try:
-        reply = runner.run_and_wait(k, target["Id"], _s(args, "task"), from_agent=a, ctx=ctx, attachments=atts)
+        reply = runner.run_and_wait(k, target["Id"], _s(args, "task"), from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
+                                    history=history, since=since, compact=compact)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             raise
         return tools_files.fail(f"「{name}」没能完成：{e}", "对方出错了")
-    text = reply if (reply or "").strip() else "（对方没有给出文字结果）"
+    text = (reply if (reply or "").strip() else "（对方没有给出文字结果）") + (f"\n\n（工作台说明：{said}。）" if said else "")
     if not review:
         return _with_report_images(k, target, tools_files.ok(text, f"「{name}」已完成{_sent_note(atts)}"), reply)
     item = ctx.job.add(a["Id"], target["Id"], _s(args, "task"))
+    item["effort"] = want           # 打回重做时不另外定，就还用这一档
+    item["steps"] = asked
+    item.update(keep)               # 带多少以前的内容、什么时候压缩：打回时不另外定就照这次的
+    item["since"] = since
     return _with_report_images(k, target, tools_files.ok(text + review_footer(k, item), f"「{name}」已汇报，等你验收"), reply)
 
 
@@ -318,6 +413,17 @@ def send_back(k, a, args, ctx):
                       else f"已经打回了 {item['send_backs']} 次还不合格，到了你定的上限（{limit} 次）"))
         return tools_files.fail("这件事打回的次数到了用户定的上限，工作台让整件事先停下来，交给用户决定。", "到了打回上限")
 
+    want, level, said = _effort(k, target, _s(args, "effort") or item.get("effort") or "")
+    if want is None:
+        return tools_files.fail(said + "没有打回。", "思考程度写得不对")
+    again = tools_files._int(args, "max_steps")
+    asked, steps, said2 = _steps(k, target, again if again is not None else (item.get("steps") or None))
+    if asked is None:
+        return tools_files.fail(said2 + "没有打回。", "工具次数写得不对")
+    history, compact, keep, said3 = _context_choices(k, target, args, item)
+    if history is None:
+        return tools_files.fail(said3 + "没有打回。", "写得不对")
+    said = "；".join(x for x in (said, said2, said3) if x)
     atts, error = _sender_images(k, a, args)
     if atts is None:
         return tools_files.fail(error + "。没有打回。", "图片附不上")
@@ -325,8 +431,12 @@ def send_back(k, a, args, ctx):
     text = (f"【打回重做，第 {n} 次】你上一次的汇报没有通过检查。问题：\n{(_s(args, 'problems') or '').strip()}\n\n"
             f"原来的任务：\n{tools_files.clip(item['task'], 1500)}\n\n请按上面的问题改好，再把结果汇报上来。")
     item["awaiting"] = False
+    item["effort"] = want
+    item["steps"] = asked
+    item.update(keep)
     try:
-        reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx, attachments=atts)
+        reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
+                                    history=history, since=item.get("since"), compact=compact)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             item["awaiting"] = True     # 改到一半被打断了：上一次的汇报照旧等着验收，不能就这么算了
@@ -336,7 +446,8 @@ def send_back(k, a, args, ctx):
         return tools_files.fail(f"「{name}」没能改完：{e}", "对方出错了")
     item["send_backs"] = n
     item["awaiting"] = True
-    return _with_report_images(k, target, tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）") + review_footer(k, item),
+    return _with_report_images(k, target, tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）")
+                                                         + (f"\n\n（工作台说明：{said}。）" if said else "") + review_footer(k, item),
                                                          f"「{name}」改好后又汇报了，等你验收"), reply)
 
 

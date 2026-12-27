@@ -188,7 +188,7 @@ try:
     names = sorted(set(n for n in names if n))
     print(f"      ({'code mode' if code_mode else 'function tools'}; model {MODEL})")
     panel_tools = {"read_file", "write_file", "edit_file", "list_files", "search_text", "run_command", "delegate_task", "list_sessions",
-                   "knowledge_read", "knowledge_change"}
+                   "knowledge_read", "knowledge_change", "set_effort", "set_compact"}
     check(panel_tools <= set(names), f"codex: the panel's own tools are offered ({[n for n in names if n in panel_tools]})")
     own = [n for n in names if n not in panel_tools and n not in ("read_session", "create_subordinate", "accept_report", "send_back",
                                                                   "ask_peer", "arch_read", "arch_find",
@@ -241,12 +241,17 @@ try:
         check(panel_tools <= reachable and not reachable & {"exec_command", "shell", "view_image", "spawn_agent", "image_generation"},
               f"code mode: tools.* holds the panel's tools and none of Codex's action tools ({sorted(reachable)[:14]})")
 
-    # ───────── 4. 聊天记录：下一轮记得上一轮 ─────────
+    # ───────── 4. 聊天记录：下一轮记得上一轮（完整模式；省 token 只带最近几轮 + 摘要，见 test_context）─────────
+    ai_cx["Context"] = "full"
     msgs = run(cx, "第二句话")
     req = bodies()[-1]
     texts = json.dumps(req.get("input"), ensure_ascii=False)
     check("你好 THINK-ALOUD" in texts and "收到" in texts and reply(msgs).startswith("收到"),
           "history: the earlier turns of the panel's chat are in the next request")
+    whole = json.dumps(req, ensure_ascii=False)
+    check("<permissions instructions>" not in whole and "only permits reading files" not in whole and "Codex 自己的沙箱" in whole,
+          "read-only: Codex's own 'sandbox is read-only, only reading files' note is left out, and the panel explains its sandbox "
+          "does not limit the panel's tools (a model once refused to write, waiting for the user to 'open write access')")
 
     # ───────── 5. 团队：派活给下级、做别人的下级；图片 ─────────
     msgs = run(cx, "CMD-TELL-WRITER:写一句诗")

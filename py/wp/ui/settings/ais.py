@@ -8,6 +8,7 @@
 - Claude Code：用 Claude 账号登录，或者用别家的套餐（PlanMode）；程序的位置（留空自动找）和它是哪一份
   （OwnClaudeBtn：放进工作台里 / 检查更新）；「登录 Claude 账号…」；环境变量；
 - 「思考程度」（EffortBox，存在 "Effort"）：只列这个模型真正有的档位，没有的说明原因（见 wp.connect.effort）；列表第二行也写出来；
+- 「上下文」（ContextBox，存在 "Context"）：完整，还是省 token（只原样带最近几轮 + 进展摘要，见 wp.agents.context）；
 - 每个 AI 单独的代理（加密保存），下面一行说明填的是什么；
 - 测试连接、设为默认、解除绑定。
 
@@ -24,6 +25,7 @@ import urllib.parse
 import shiboken6
 from PySide6 import QtCore, QtGui, QtWidgets
 
+from wp.agents import context
 from wp.connect import effort
 from wp.core import model, secret, store
 from wp.ui import dialogs, theme
@@ -756,6 +758,34 @@ class AisView(QtWidgets.QWidget):
         ef.addWidget(self.effort_note)
         self.effort_row.hide()
         cn.addWidget(self.effort_row)
+        # 上下文：存在 "Context"（见 wp.agents.context）。空 = 默认：Claude Code 接着它自己的会话，别的只带最近 3 轮 + 进展摘要
+        self.context_row = QtWidgets.QWidget()
+        cx = QtWidgets.QVBoxLayout(self.context_row)
+        cx.setContentsMargins(0, 0, 0, 0)
+        cx.addWidget(_label("上下文（每次交给它多少以前的聊天）", "ContextLabel"))
+        self.context_box = QtWidgets.QComboBox()
+        self.context_box.setObjectName("ContextBox")
+        self.context_box.setAccessibleName("上下文")
+        self.context_box.currentIndexChanged.connect(self._context_picked)
+        cx.addWidget(self.context_box)
+        self.context_note = _note(name="ContextNote")
+        cx.addWidget(self.context_note)
+        self.context_row.hide()
+        cn.addWidget(self.context_row)
+        # 一轮之内超过多少就压缩：只给直接接入的模型（存在 "CompactAt"，见 wp.agents.turn_compact）；Claude Code 在上面那一栏里选，Codex 一律 15 万
+        self.turn_compact_row = QtWidgets.QWidget()
+        tc = QtWidgets.QVBoxLayout(self.turn_compact_row)
+        tc.setContentsMargins(0, 0, 0, 0)
+        tc.addWidget(_label("一轮之内什么时候压缩（它每用一次工具都要把这一轮的整段往来再发一遍）", "TurnCompactLabel"))
+        self.turn_compact_box = QtWidgets.QComboBox()
+        self.turn_compact_box.setObjectName("TurnCompactBox")
+        self.turn_compact_box.setAccessibleName("一轮之内什么时候压缩")
+        self.turn_compact_box.currentIndexChanged.connect(self._turn_compact_picked)
+        tc.addWidget(self.turn_compact_box)
+        self.turn_compact_note = _note(name="TurnCompactNote")
+        tc.addWidget(self.turn_compact_note)
+        self.turn_compact_row.hide()
+        cn.addWidget(self.turn_compact_row)
         lay.addWidget(self.conn_panel)
         self.fetched = []
 
@@ -1189,7 +1219,7 @@ class AisView(QtWidgets.QWidget):
         levels = effort.rule(ai).levels
         self.effort_box.blockSignals(True)
         self.effort_box.clear()
-        self.effort_box.addItem("默认（跟着模型自己的设置）", "")
+        self.effort_box.addItem("不固定（上级派活时可以定，主体自己也可以调；都没定就用模型的默认）", "")
         for value in levels:
             self.effort_box.addItem(f"{model.effort_label(value)}（{value}）", value)
         self.effort_box.setCurrentIndex(max(0, self.effort_box.findData(effort.value(ai))))
@@ -1197,6 +1227,105 @@ class AisView(QtWidgets.QWidget):
         self.effort_row.setVisible(ai.get("Protocol") != "acp")
         self.effort_box.setVisible(bool(levels))
         self.update_effort_note()
+        self.refresh_context()
+
+    def refresh_context(self):
+        """“上下文”那一栏：按接入方式写默认是什么。外部智能体不显示（怎么记由它自己）。"""
+        ai = self.ai
+        if ai is None or self.loading:
+            return
+        claude = model.is_claude_code(ai)
+        self.context_box.blockSignals(True)
+        self.context_box.clear()
+        if claude:
+            self.context_box.addItem(f"默认：接着它自己的会话，超过 {context.window_text(context.COMPACT_DEFAULT)} tokens 就让它压缩", "")
+            for n in context.COMPACTS:
+                self.context_box.addItem(f"接着它自己的会话，超过 {context.window_text(n)} tokens 就压缩", f"compact:{n}")
+            self.context_box.addItem("接着它自己的会话，快到模型上限才压缩（或按“环境变量”里写的；会话长了最费）", "full")
+        else:
+            self.context_box.addItem(f"默认：省 token（原样带最近 {context.DEFAULT_KEEP} 轮，更早的写成进展摘要）", "")
+        for n in context.KEEPS:
+            self.context_box.addItem(f"省 token：原样带最近 {n} 轮，更早的写成进展摘要", f"lean:{n}")
+        if not claude:
+            self.context_box.addItem("完整：每次带上全部聊天（会话越长越费 token）", "full")
+        current = str(ai.get("Context") or "").strip().lower()
+        index = self.context_box.findData(current)
+        if index < 0 and current:
+            self.context_box.addItem(f"省 token：原样带最近 {context.setting(ai)[1]} 轮" if context.lean(ai)
+                                     else f"接着它自己的会话，超过 {context.window_text(context.compact_window(ai))} tokens 就压缩"
+                                     if claude and context.compact_window(ai) else current, current)
+            index = self.context_box.count() - 1
+        self.context_box.setCurrentIndex(max(0, index))
+        self.context_box.blockSignals(False)
+        self.context_row.setVisible(ai.get("Protocol") != "acp")
+        self.update_context_note()
+        self.refresh_turn_compact()
+
+    def refresh_turn_compact(self):
+        """“一轮之内什么时候压缩”那一栏：只有直接接入的模型有。"""
+        ai = self.ai
+        box = getattr(self, "turn_compact_box", None)       # 代码刚重新载入、窗口还是旧的时没有这一栏
+        if ai is None or box is None:
+            return
+        usable = context.direct(ai)
+        self.turn_compact_row.setVisible(usable)
+        if not usable:
+            return
+        box.blockSignals(True)
+        box.clear()
+        box.addItem(f"默认：超过 {context.window_text(context.DIRECT_DEFAULT)} tokens 就压缩", "")
+        for n in context.DIRECT_CHOICES:
+            box.addItem(f"超过 {context.window_text(n)} tokens 就压缩", str(n))
+        box.addItem("不主动压缩，等模型说太长了才压（一轮长了最费）", "0")
+        raw = ai.get("CompactAt")
+        current = str(raw) if isinstance(raw, int) and not isinstance(raw, bool) else ""
+        index = box.findData(current)
+        if index < 0:
+            box.addItem(f"超过 {context.window_text(context.ai_compact(ai))} tokens 就压缩", current)
+            index = box.count() - 1
+        box.setCurrentIndex(max(0, index))
+        box.blockSignals(False)
+        self.turn_compact_note.setText(
+            "这一轮的上下文超过这个大小，工作台就请同一个模型（最低档思考）把前面的工具往来整理成工作摘要，原文不再发送，"
+            "最近一步原样留着，接着往下做；会话里会记一行。模型直接说“太长了”时也会压一次再发。"
+            "模型的上下文比这个小的（比如只有 6.4 万），要选小一点。主体自己、上级派活时也可以另定。下一次开口就按新的来。")
+
+    def _turn_compact_picked(self, _index):
+        raw = self.turn_compact_box.currentData()
+        if self.loading or self.ai is None or raw is None:
+            return
+        if raw == "":
+            if "CompactAt" in self.ai:
+                self.ai.pop("CompactAt", None)
+                self._changed()
+            return
+        self._set("CompactAt", int(raw))
+
+    def _context_picked(self, _index):
+        self._set("Context", self.context_box.currentData() or "")
+        self.update_context_note()
+
+    def update_context_note(self):
+        ai = self.ai
+        if ai is None:
+            return
+        mode, keep = context.setting(ai)
+        if mode == "lean":
+            text = (f"原样只带最近 {keep} 轮（还没整理的会多带几轮）。更早的由工作台交给同一个 AI 用最低档思考整理成进展摘要，"
+                    f"大约每 {keep} 轮整理一次，会话里会记一行；摘要在聊天框「📚 知识点」的“⋯”里能看。"
+                    "长期有用的东西在知识点框架里，本来就每轮都带。")
+            if model.is_claude_code(ai):
+                text += "选了这一项，Claude Code 就不再接着它自己的会话：以前读过哪些文件、做过哪些操作的细节它不记得了。"
+        elif model.is_claude_code(ai):
+            window = context.compact_window(ai)
+            text = ("Claude Code 接着它自己的会话往下聊（连做过的操作都记得）。它每用一次工具，就把整个会话再发一遍，会话越长每一步越贵。"
+                    + (f"上下文超过 {context.window_text(window)} tokens 时，它自己把前面的内容压缩成摘要接着干，会话里会记一行。" if window
+                       else "选了这一项，要快到模型的上限（Opus 是 100 万）它才压缩。")
+                    + ("“环境变量”里也写了 CLAUDE_CODE_AUTO_COMPACT_WINDOW 的话（套餐预设常带一行 =1000000），取两个里小的那个。" if window
+                       else "“环境变量”里写了 CLAUDE_CODE_AUTO_COMPACT_WINDOW 的话按那里写的。"))
+        else:
+            text = "每次把以前所有的聊天文字都发过去：会话越长越费 token、越慢，超过模型的上限会直接出错。"
+        self.context_note.setText(text + "下一次开口就按新的来。")
 
     def _effort_picked(self, _index):
         self._set("Effort", self.effort_box.currentData() or "")
@@ -1216,7 +1345,9 @@ class AisView(QtWidgets.QWidget):
             text = rule.why + text
         if effort.host_of(ai) == "api.openai.com" and not model.is_external(ai):
             text = "OpenAI 的新模型（GPT-6 这一代）在这种接口上不能边思考边用工具，要让它干活请改用 Codex 接入。" + text
-        if not effort.value(ai):
+        if effort.value(ai):
+            text = "固定用这一档：上级派活时改不了，主体自己也调不了。" + text
+        else:
             own = ""
             if model.is_claude_code(ai):
                 for line in self.claude_env.toPlainText().splitlines():

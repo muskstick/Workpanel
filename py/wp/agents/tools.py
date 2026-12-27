@@ -101,6 +101,72 @@ def _file_tools(k, a):
     return tools
 
 
+def _self_tools(k, a):
+    """它调自己的东西：思考程度（这个模型没有档位、或者用户在「AI 接入」里定死了，就没有这个工具）；
+    什么时候压缩上下文（外部智能体没有：上下文由它自己管）。"""
+    from wp.agents import context
+    ai = model.find_ai(k, a.get("AiId"))
+    out = _effort_tool(ai, a)
+    if context.supports_compact(ai):
+        now = context.own_compact(ai, a)
+        choices = " / ".join(context.window_text(n) for n in context.choices(ai))
+        who = "工作台就把这一轮前面的工具往来整理成工作摘要，原文不再发送" if context.direct(ai) else "你就自己把前面的内容压缩成摘要接着干"
+        out.append(tools_team.define(
+            "set_compact",
+            "调你自己什么时候压缩上下文。你一轮里每用一次工具，都要把到现在为止的整段上下文再发一遍，上下文越长每一步越贵、越慢；"
+            f"超过这个大小，{who}（很早以前的细节会只剩个大概）。现在是：" + context.compact_text(now, ai) + "。"
+            "要连续做一件很长、前后细节都要记清的事时可以调大；活零碎、前面的细节用不上时调小，省用户的额度。不要每句话都调。"
+            "调了从你下一次开口起生效。上级派活时给那件事定了的，那件事照上级的来。用户看得到你调成了什么，也可以改回去。",
+            tools_team._p("at", "string", f"调成多大：{choices}（tokens，最少 {context.window_text(context.minimum(ai))}）；"
+                                          f"上限 = {context.never_text(ai)}；default = 回到用户在「AI 接入」里定的", True)))
+    return out
+
+
+def _effort_tool(ai, a):
+    from wp.connect import effort
+    if not effort.can_adjust(ai):
+        return []
+    now = effort.own(ai, a)
+    later = "" if not (model.is_external(ai) or model.is_codex(ai)) else "这一轮改不了：调了以后从你下一次开口起生效。"
+    return [tools_team.define(
+        "set_effort",
+        "调你自己平时的思考程度（想多深）。现在是：" + (f"「{model.effort_label(now)}」" if now else "模型的默认") + "。"
+        "只在接下来的活明显比现在难（要反复推敲、错不起）或者明显简单（照着做就行）时才调，不要每句话都调；越高越慢、越费用户的额度。"
+        + later + "上级派活时给那一件事定了档位的，那件事照上级的来。用户看得到你调成了什么，也可以改回去。",
+        tools_team._p("level", "string", "调成哪一档：" + " / ".join(effort.rule(ai).levels) + "；default = 回到模型的默认", True))]
+
+
+def set_effort(k, a, args, ctx):
+    from wp.connect import effort
+    ai = model.find_ai(k, a.get("AiId"))
+    if not effort.can_adjust(ai):
+        return tools_files.fail("你的思考程度现在调不了（用户定死了，或者这个模型没有档位）。", "调不了")
+    text = args.get("level") if isinstance(args.get("level"), str) else ""
+    want, ok = effort.parse(text)
+    if not ok:
+        return tools_files.fail(f"level 只能是 {'、'.join(effort.rule(ai).levels)} 之一，或者 default。不认识「{tools_files.clip(text, 20)}」。", "档位写得不对")
+    level, said = effort.for_task(ai, want)
+    said = said.replace("它的模型", "你的模型").replace("这次用的", "用的")      # for_task 的话是说给上级听的，这里是说给它自己
+    before = effort.own(ai, a)
+
+    def apply():
+        if level:
+            a["Effort"] = level
+        else:
+            a.pop("Effort", None)
+    on_ui(k, apply)
+    store.save(k)
+    k.bus.emit("agent-changed", a.get("Id") or "")
+    name = f"「{model.effort_label(level)}」" if level else "模型的默认"
+    if level == before:
+        return tools_files.ok(f"你的思考程度本来就是{name}，没有变。", f"思考程度还是{name}")
+    live = getattr(ctx, "live", None)
+    by_boss = getattr(live, "effort", "") if live is not None else ""
+    when = (f"不过这一件事上级定的是「{model.effort_label(by_boss)}」，照上级的来；你调的从别的事开始生效。" if by_boss else
+            "这一轮已经开始了，还是原来的；从你下一次开口起生效。" if model.is_external(ai) or model.is_codex(ai) else "从你下一步开始生效。")
+    return tools_files.ok(f"已经把你平时的思考程度调成{name}。" + (said + "。" if said else "") + when, f"把自己的思考程度调成{name}")
+
+
 def server_definitions(k, a):
     """用户分配给它的服务器（SSH）的工具（服务器那一块提供）。"""
     st = _module("wp.agents.server_tools")
@@ -140,6 +206,7 @@ def definitions(k, agent, ctx=None):
     tools += server_definitions(k, agent)          # 按每台服务器给到的权限档位出工具
     tools += panel_tools.definitions(k, agent)     # 用户允许它查看和修改面板内容时才有
     tools += knowledge.definitions(k, agent)       # 它自己的知识点框架：和项目架构图一样直接给，不用开权限
+    tools += _self_tools(k, agent)                 # 调它自己的思考程度（模型有档位、用户没定死时才有）
     tools += mcp_definitions(k, agent)
     return tools
 
@@ -151,6 +218,66 @@ def for_model(tools):
 
 # ───────────────────────── 一句人话 ─────────────────────────
 
+def set_compact(k, a, args, ctx):
+    from wp.agents import context
+    ai = model.find_ai(k, a.get("AiId"))
+    if not context.supports_compact(ai):
+        return tools_files.fail("你的上下文由你自己的程序管，没有这个设置。", "用不上")
+    text = args.get("at") if isinstance(args.get("at"), (str, int)) else ""
+    value, ok = context.parse_compact(text, context.minimum(ai))
+    if not ok:
+        sizes = "、".join(context.window_text(n) for n in context.choices(ai))
+        return tools_files.fail(f"at 写成 {sizes} 这样的大小（最少 {context.window_text(context.minimum(ai))}），或者“上限”、default。"
+                                f"不认识「{tools_files.clip(str(text), 20)}」。", "大小写得不对")
+    before = context.own_compact(ai, a)
+
+    def apply():
+        if value is None:
+            a.pop("CompactAt", None)
+        else:
+            a["CompactAt"] = value
+    on_ui(k, apply)
+    store.save(k)
+    k.bus.emit("agent-changed", a.get("Id") or "")
+    now = context.own_compact(ai, a)
+    name = context.compact_text(now, ai) + ("（用户在「AI 接入」里定的）" if value is None else "")
+    if now == before:
+        return tools_files.ok(f"本来就是{name}，没有变。", "压缩大小没有变")
+    live = getattr(ctx, "live", None)
+    by_boss = getattr(live, "compact", None) if live is not None else None
+    when = (f"不过这一件事上级定的是“{context.compact_text(by_boss, ai)}”，照上级的来；你调的从别的事开始生效。" if isinstance(by_boss, int)
+            else "这一轮已经开始了，还是原来的；从你下一次开口起生效。")
+    return tools_files.ok(f"已经调成{name}。" + when, f"把自己调成{context.compact_text(now, ai)}")
+
+
+def _compact_name(text):
+    from wp.agents import context
+    value, ok = context.parse_compact(text, context.DIRECT_MIN)
+    return ("回到 AI 接入里定的" if value is None else context.compact_text(value)) if ok else tools_files.clip(str(text), 20)
+
+
+def _think(args):
+    """派活时定了思考程度、工具次数：在那一行里写出来。"""
+    from wp.connect import effort
+    from wp.agents import context
+    level = effort.parse(args.get("effort") if isinstance(args.get("effort"), str) else "")[0]
+    steps = tools_files._int(args, "max_steps")
+    parts = ([f"思考：{model.effort_label(level)}"] if level else []) + ([f"最多用 {steps} 次工具"] if steps and steps > 0 else [])
+    mode, ok = context.parse_history(args.get("history") if isinstance(args.get("history"), str) else "")
+    if ok and mode != "all":
+        parts.append(context.HISTORY_MODES[mode])
+    value, ok = context.parse_compact(args.get("compact_at") if isinstance(args.get("compact_at"), (str, int)) else "", context.DIRECT_MIN)
+    if ok and value is not None:
+        parts.append(context.compact_text(value))
+    return f"（{'，'.join(parts)}）" if parts else ""
+
+
+def _level_name(text):
+    from wp.connect import effort
+    level, ok = effort.parse(text)
+    return (model.effort_label(level) if level else "回到默认") if ok else tools_files.clip(text, 20)
+
+
 def describe(k, name, args):
     """把一次工具调用翻译成一句人话，显示在对话里。"""
     args = args if isinstance(args, dict) else {}
@@ -159,10 +286,10 @@ def describe(k, name, args):
     simple = {
         "list_sessions": lambda: "查看有哪些会话可以看",
         "read_session": lambda: f"查看「{s('agent')}」的会话",
-        "delegate_task": lambda: f"把任务交给「{s('agent')}」：{clip(s('task'), 60)}",
+        "delegate_task": lambda: f"把任务交给「{s('agent')}」{_think(args)}：{clip(s('task'), 60)}",
         "create_subordinate": lambda: f"申请新建下级「{s('name')}」",
         "accept_report": lambda: f"验收通过「{s('agent')}」的汇报",
-        "send_back": lambda: f"打回「{s('agent')}」的汇报：{clip(s('problems'), 60)}",
+        "send_back": lambda: f"打回「{s('agent')}」的汇报{_think(args)}：{clip(s('problems'), 60)}",
         "ask_peer": lambda: f"找「{s('agent')}」商量：{clip(s('message'), 60)}",
         "list_files": lambda: f"列出文件夹 {tools_files.show(s('path'))}",
         "read_file": lambda: f"读取文件 {s('path')}",
@@ -170,6 +297,8 @@ def describe(k, name, args):
         "write_file": lambda: f"写入文件 {s('path')}",
         "edit_file": lambda: f"修改文件 {s('path')}",
         "run_command": lambda: f"运行命令：{clip(s('command'), 80)}",
+        "set_effort": lambda: f"调自己的思考程度：{_level_name(s('level'))}",
+        "set_compact": lambda: f"调自己什么时候压缩：{_compact_name(args.get('at'))}",
     }
     if name in simple:
         return simple[name]()
@@ -290,6 +419,8 @@ def _dispatch(k, a, name, args, ctx, parse_error=None):
         "write_file": tools_files.write_file,
         "edit_file": tools_files.edit_file,
         "run_command": tools_commands.run_command,
+        "set_effort": set_effort,
+        "set_compact": set_compact,
     }
     fn = handlers.get(name)
     return fn(k, a, args, ctx) if fn else tools_files.fail("没有这个工具。")

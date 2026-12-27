@@ -309,7 +309,8 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
     on_text / on_thinking：边生成边交出来的文字 / 思考过程（思考过程只给人看，不放回历史发给模型）。
     cancel：threading.Event，设上就马上断开、抛出 Cancelled。
     返回 {"text", "thinking", "tool_calls": [{"id", "name", "arguments"(dict，不合法时 None), "raw_arguments", "error"}],
-          "stop_reason"（end_turn / tool_use / max_tokens / refusal / 其他）, "raw"（要原样放回历史的那条助手消息）}
+          "stop_reason"（end_turn / tool_use / max_tokens / refusal / 其他）, "raw"（要原样放回历史的那条助手消息）,
+          "usage"（这一次请求真实用了多少：{"Input", "Cached", "Output", "Reasoning"}，对方没报就是 None；Cached 不知道时是 None）}
     """
     if ai is None:
         raise AiError("还没有可用的 AI，请先到「设置」中绑定。")
@@ -334,17 +335,31 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
         url, headers, body = _build_openai(ai, base_url, system, messages, tools)
 
     import requests
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    try:
-        resp = net.send(k, proxy, "POST", url, cancel=cancel, data=data, headers=headers, stream=True, timeout=(30, None))
-    except net.NetError as e:
-        raise AiError(str(e))
-    except (requests.ConnectionError, requests.Timeout) as e:
-        raise AiError(net.explain_failure(proxy, e, k))
+    resp = None
+    for _attempt in range(2):
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        try:
+            resp = net.send(k, proxy, "POST", url, cancel=cancel, data=data, headers=headers, stream=True, timeout=(30, None))
+        except net.NetError as e:
+            raise AiError(str(e))
+        except (requests.ConnectionError, requests.Timeout) as e:
+            raise AiError(net.explain_failure(proxy, e, k))
+        # 有的兼容接口不认“顺便报一下用量”（stream_options）：去掉再发一次，记住这个地址以后不再带
+        if resp.status_code in (400, 422) and "stream_options" in body:
+            err = _read_error(resp)
+            if re.search("stream_options|include_usage", err, re.I):
+                _NO_STREAM_USAGE.add(url)
+                body.pop("stream_options", None)
+                resp.close()
+                continue
+            resp._wp_error = err            # 已经读过了，下面接着用
+        break
 
     try:
         if resp.status_code >= 300:
-            err = _read_error(resp)
+            err = getattr(resp, "_wp_error", None)
+            if err is None:
+                err = _read_error(resp)
             status = resp.status_code
             # 分“国内版 / 国际版”的服务，密钥被拒绝最常见的原因是版本没对上
             region = presets.wrong_region_hint(base_url) if status in (401, 403) else ""
@@ -435,10 +450,41 @@ def _tool_defs(tools):
     return [t for t in (tools or []) if t and t.get("name")]
 
 
+_NO_STREAM_USAGE = set()        # 说过不认 stream_options 的地址（这次运行内记着）
+
+
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def openai_usage(u):
+    """OpenAI 兼容接口报的用量 → {"Input", "Cached", "Output", "Reasoning"}。各家写法：OpenAI prompt_tokens_details.cached_tokens，
+    DeepSeek prompt_cache_hit_tokens，Kimi 等 cached_tokens。没有 prompt_tokens 就当没报。"""
+    if not isinstance(u, dict) or _int(u.get("prompt_tokens")) is None:
+        return None
+    details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    cached = next((x for x in (_int(details.get("cached_tokens")), _int(u.get("prompt_cache_hit_tokens")), _int(u.get("cached_tokens")))
+                   if x is not None), None)
+    out = u.get("completion_tokens_details") if isinstance(u.get("completion_tokens_details"), dict) else {}
+    return {"Input": u["prompt_tokens"], "Cached": cached, "Output": _int(u.get("completion_tokens")) or 0,
+            "Reasoning": _int(out.get("reasoning_tokens")) or 0}
+
+
+def claude_usage(u):
+    """Claude 格式报的用量 → 同上。input_tokens 不含命中缓存的和新写进缓存的，三样加起来才是这次的全部输入。"""
+    if not isinstance(u, dict) or _int(u.get("input_tokens")) is None:
+        return None
+    read = _int(u.get("cache_read_input_tokens")) or 0
+    made = _int(u.get("cache_creation_input_tokens")) or 0
+    return {"Input": u["input_tokens"] + read + made, "Cached": read, "Output": _int(u.get("output_tokens")) or 0, "Reasoning": 0}
+
+
 def _build_openai(ai, base_url, system, messages, tools):
     url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
     lst = ([{"role": "system", "content": system}] if system else []) + _openai_messages(messages, effort.replay(ai, _tool_defs(tools)))
     body = {"model": (ai.get("Model") or "").strip(), "stream": True, "messages": lst}
+    if url not in _NO_STREAM_USAGE:
+        body["stream_options"] = {"include_usage": True}        # 流的最后报一下这次用了多少（含命中缓存的部分）
     effort.apply(ai, body, claude=False)
     if ai.get("Temperature") is not None:
         body["temperature"] = ai["Temperature"]
@@ -480,6 +526,7 @@ class _OpenAiStream:
         self.finish_reason = ""
         self.thinking = None
         self.pending = ""
+        self.usage = None
 
     def _text(self, piece, emit):
         if not piece:
@@ -533,6 +580,8 @@ class _OpenAiStream:
         error = root.get("error")
         if isinstance(error, dict):
             raise AiError(str(error.get("message") or error))
+        if isinstance(root.get("usage"), dict):
+            self.usage = openai_usage(root["usage"]) or self.usage       # 一般在最后一段（choices 是空的）
         choices = root.get("choices")
         if not isinstance(choices, list):
             return
@@ -602,7 +651,8 @@ class _OpenAiStream:
             raw["tool_calls"] = raw_calls
             if stop in ("", "end_turn"):
                 stop = "tool_use"
-        return {"text": text, "thinking": "".join(self.thought), "tool_calls": calls, "stop_reason": stop or "", "raw": raw}
+        return {"text": text, "thinking": "".join(self.thought), "tool_calls": calls, "stop_reason": stop or "", "raw": raw,
+                "usage": self.usage}
 
 
 # ───────────────────────── Claude 原生协议 ─────────────────────────
@@ -661,9 +711,16 @@ class _ClaudeStream:
         self.partial = {}
         self.stop = ""
         self.thought = []
+        self.raw_usage = {}
 
     def feed(self, root, emit, think):
         kind = root.get("type")
+        if kind == "message_start":
+            msg = root.get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("usage"), dict):
+                self.raw_usage.update(msg["usage"])
+        if kind in ("message_delta",) and isinstance(root.get("usage"), dict):
+            self.raw_usage.update({key: v for key, v in root["usage"].items() if v is not None})     # 输出的数是累计的
         if kind == "content_block_start":
             index, block = root.get("index"), root.get("content_block")
             if not isinstance(index, int) or not isinstance(block, dict):
@@ -726,7 +783,8 @@ class _ClaudeStream:
         raw = {"role": "assistant", "content": joined, "blocks": content}
         if raw_calls:
             raw["tool_calls"] = raw_calls
-        return {"text": joined, "thinking": "".join(self.thought), "tool_calls": calls, "stop_reason": self.stop, "raw": raw}
+        return {"text": joined, "thinking": "".join(self.thought), "tool_calls": calls, "stop_reason": self.stop, "raw": raw,
+                "usage": claude_usage(self.raw_usage)}
 
 
 # ───────────────────────── 简单的用法 ─────────────────────────

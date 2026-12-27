@@ -24,11 +24,57 @@ import threading
 import time
 
 from wp.agents import attachments as attaching
-from wp.agents import knowledge, panel_tools, panel_tools_arch, run_context, team_util, tools, tools_files, tools_team
-from wp.connect import ai_client, net
+from wp.agents import context, knowledge, panel_tools, panel_tools_arch, run_context, team_util, tools, tools_files, tools_team, usage
+from wp.agents import turn_compact
+from wp.connect import ai_client, effort, net
 from wp.core import model, store
 
-MAX_STEPS = 40
+MAX_STEPS = 200     # 一轮里最多连续用多少次工具，不另外设时的值（团队规则里可以改：设置的 MaxSteps，0 = 不限）
+
+
+def max_steps(k) -> int:
+    """
+    一轮里最多连续用多少次工具，到了就先停下：防止它停不下来、一直花额度的保险。0 = 不限。
+    直接接入的模型和 Codex 都按“用了几次工具”算（2026-12-18 以前是 40：直接接入的按模型回答的次数算，
+    Codex 按工具次数算——Codex 一段程序里连着用几十次工具，很容易就到了）。用户插话后重新算。
+    Claude Code、外部智能体用的是它们自己的循环，工作台不数。
+    """
+    try:
+        return max(0, int(model.cfg(k).get("MaxSteps", MAX_STEPS)))
+    except (TypeError, ValueError):
+        return MAX_STEPS
+
+
+BOSS_STEPS_FACTOR = 5       # 上级派活时最多能把一件事的工具次数放宽到用户定的几倍（用户定的是“不限”时就没有上限可放）
+
+
+def boss_steps_cap(k) -> int:
+    """上级给下级的一件事定工具次数时，最多能定到多少；0 = 没有上限（用户定的就是不限）。"""
+    return max_steps(k) * BOSS_STEPS_FACTOR
+
+
+def steps_for(k, ctx) -> tuple:
+    """这一轮最多连续用几次工具：(次数，是不是上级给这一件事定的)。上级没定就是用户定的。"""
+    mine = int(getattr(getattr(ctx, "live", None), "steps", 0) or 0)
+    return (mine, True) if mine > 0 else (max_steps(k), False)
+
+
+def steps_note(n, by_boss=False) -> str:
+    """到了上限：记在它会话里给用户看的那一行。"""
+    if by_boss:
+        return (f"（这一轮已经连续用了 {n} 次工具，到了上级这次给它定的次数，先停在这里。"
+                "上级会知道这件事没做完；你也可以直接回它一句“继续”让它接着做。）")
+    return (f"（这一轮已经连续用了 {n} 次工具，先停在这里：这是防止它停不下来、一直花额度的保险。"
+            "回它一句“继续”就接着做；上限在「AI 团队」→「AI 项目表」下面的团队规则里可以调。）")
+
+
+def steps_report(k, n, by_boss=False) -> str:
+    """它是替上级干活时到了上限：交回去的话后面加上这一段，免得上级把半截的话当成做完了。"""
+    cap = boss_steps_cap(k)
+    more = ("可以再交给它一次，说清楚从哪里接着做" +
+            (f"；活确实大的话，用 max_steps 多给一些（最多 {cap}）" if cap and n < cap else "" if cap else "，需要的话用 max_steps 多给一些") + "。")
+    return (f"\n\n（工作台说明：它连续用了 {n} 次工具，到了{'你这次给它定的次数' if by_boss else '用户定的上限'}，被工作台拦下了，"
+            "这件事还没有做完。" + more + "）")
 
 CUT_SHORT = "用户插话打断了这一步，这个操作没有做完（可能一点没做，也可能只做了一部分）。"
 
@@ -133,19 +179,30 @@ def send(k, agent_id, text, from_name="", attachments=None):
     return None
 
 
-def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False, attachments=None):
+def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False, attachments=None, effort="",
+                 steps=0, history="", since=None, compact=None):
     """
     在调用的线程里让它做完这一轮，返回结果文字（派活、定时任务、工作流、同事商量用）。
     from_agent：把任务交下来的上级（dict）；ctx：上级那一轮的 RunContext（交给下级时）；cancel：外面的停止开关（threading.Event）。
     peer：同事找它商量（ask_peer）——from_name 是同事的名字，text 自己写明了是谁、什么事，不再当成“上级交给你的任务”。
     attachments：跟着这句话一起交给它的附件（派活、打回、找人商量时附的图片，wp.agents.attachments 做好的），
     和用户在会话框里附的一样存进它的会话、交给模型看。
+    effort：上级给这一件事定的思考程度（已经核对过用得上，见 wp.connect.effort.for_task）；只管这一轮，不改 AI 接入的设置。
+    steps：上级给这一件事定的工具次数（已经核对过不超过 boss_steps_cap）；只管这一轮，0 = 照用户定的。
+    history：上级定的这件事带多少之前的内容（"summary" 只带摘要 / "none" 不带；空 = 照平时的），since：这件事从什么时候算起
+    （打回时是第一次派活的时刻；不给就是这一句），见 wp.agents.context。
+    compact：上级给这件事定的压缩大小（tokens，0 = 快到上限才压缩；None = 不另外定），只对 Claude Code、Codex 起作用。
     """
     agent = model.find_agent(k, agent_id)
     if agent is None:
         raise ValueError("找不到这个主体（可能已经被删除了）。")
     live = _begin(k, agent, ctx, cancel)
     live.peer = bool(peer)
+    live.effort = effort or ""
+    live.steps = int(steps or 0)
+    live.history = history if history in ("summary", "none") else ""
+    live.since = since
+    live.compact = compact if isinstance(compact, int) else None
     live.attachments = [x for x in (attachments or []) if isinstance(x, dict)]
     return _execute(k, agent, text, from_agent, from_name or "", live)
 
@@ -285,7 +342,8 @@ def _execute(k, agent, text, from_agent, from_name, live):
             if halt:
                 why = (f"（已停下来：{halt}。请你看一下再决定怎么做；回复它就会接着做。）" if ctx.depth == 0 else f"（已停止：{halt}）")
             elif ctx.cut:
-                why = "（已停止：交代这件事的上级被用户打断了，这件事先停在这里）"
+                cause = getattr(ctx.cancel, "why", None)       # 上级那边等超时了（tool_relay 记的）；没记就是用户打断了上级
+                why = f"（已停止：{cause}，这件事先停在这里）" if cause else "（已停止：交代这件事的上级被用户打断了，这件事先停在这里）"
             elif getattr(live, "withdrawn", False):
                 why = ""                # 用户撤回了开启这一轮的那句话：会话里那句话已经标成“已撤回”，不再多记一行
             else:
@@ -308,6 +366,11 @@ def _execute(k, agent, text, from_agent, from_name, live):
                 del st["running"][agent["Id"]]
         _set_busy(k, agent["Id"], False)
         live.abandon()              # 还没来得及交给它的插话：说清楚没送到
+        try:
+            usage.finish(k, agent, live)        # 这一轮真实用了多少 token：记到最后一条回答上
+        except Exception:
+            k.report(sys.exc_info(), "记这一轮的用量")
+        context.end_turn(k, agent)              # 上级给这件事定的“带多少之前的内容”只管这一轮
         if getattr(live, "top", False):
             # 这一轮结束了：关掉它的开关，这样还挂在这一轮上的东西（没人回答的确认框、被丢下的下级任务）都会跟着结束
             ctx.cancel.set()
@@ -327,13 +390,19 @@ def cut_text(outcome):
     return CUT_SHORT + "工具当时报告：" + text
 
 
-def _history(agent):
+def history_messages(agent):
+    """会话里要交给模型的那些消息（用户的话、它的回答；出错的、没发出去的、空的不算）。"""
+    return [m for m in agent.get("Messages") or [] if m.get("Role") in ("user", "assistant")
+            and not m.get("IsError") and not m.get("NotSent") and ((m.get("Content") or "").strip() or m.get("Attachments"))]
+
+
+def _history(agent, msgs=None):
     """
     以前的轮次只带文字（“它做了什么”的记录不发回去）。用户附上的文件、图片跟着那条消息一起带上：
     文字文件附上内容；图片只带最近 attachments.HISTORY_IMAGES 张，更早的写一句“之前发过”。
+    msgs：只带这几条（省 token 时由 wp.agents.context.prepare 挑出最近几轮）；不给就是全部。
     """
-    msgs = [m for m in agent.get("Messages") or [] if m.get("Role") in ("user", "assistant")
-            and not m.get("IsError") and not m.get("NotSent") and ((m.get("Content") or "").strip() or m.get("Attachments"))]
+    msgs = history_messages(agent) if msgs is None else msgs
     room = attaching.HISTORY_IMAGES
     with_images = set()
     for m in reversed(msgs):
@@ -347,6 +416,8 @@ def _history(agent):
         content = m.get("Content") or ""
         if role == "user" and m.get("From") and not m.get("Peer"):
             content = f"【上级「{m['From']}」交给你的任务】\n{content}"
+        if role == "user":
+            content = stamp(m) + content        # 每句话带自己发出的时间（系统提示里只写日期，见 _today_line）
         atts = m.get("Attachments") if role == "user" else None
         if atts:
             parts = ([{"type": "text", "text": content}] if content.strip() else []) + attaching.parts(atts, id(m) in with_images)
@@ -356,6 +427,13 @@ def _history(agent):
                 content = parts
         turns.append((role, content))
     return turns
+
+
+def _turn_ai(base, agent, live):
+    """这一轮（这一步）真正用的 AI 设置：思考程度（见 wp.connect.effort.for_turn）、什么时候压缩（见 wp.agents.context.for_turn）。
+    都是改过的副本，不动设置。"""
+    ai = effort.for_turn(base, agent, getattr(live, "effort", ""))
+    return context.for_turn(ai, agent, getattr(live, "compact", None))
 
 
 def _ensure_mcp(k, agent, ctx):
@@ -383,9 +461,21 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
     atts = list(getattr(live, "attachments", None) or [])
     ctx.attachments = atts          # 外部智能体（Claude Code、ACP）从这里拿用户附上的文件、图片
     extra = {"Attachments": atts} if atts else {}
+    base = ai                               # 设置里的那一份；这一轮用哪一档思考程度每一步现算（它自己中途调了，下一步就生效）
+    ai = _turn_ai(base, agent, live)
+    if getattr(live, "effort", ""):
+        extra["Effort"] = live.effort           # 上级给这一件事定的：记在任务那条消息上，会话里显示出来
+    if getattr(live, "steps", 0):
+        extra["MaxSteps"] = live.steps
+    if getattr(live, "history", ""):
+        extra["History"] = live.history         # 上级让它这件事只带之前的摘要 / 不带之前的内容
+    if isinstance(getattr(live, "compact", None), int) and context.supports_compact(ai):
+        extra["CompactAt"] = live.compact       # 上级给这件事定的压缩大小
     if ctx.peer:
         extra["Peer"] = True        # 同事找它商量：话里已经写明了，显示和以后的轮次都不当成上级交代的任务
     live.prompt_msg = add_message(k, agent, model.new_message("user", text, From=from_label, **extra))     # 撤回时认它（见 can_withdraw）
+    if getattr(live, "history", "") and not getattr(live, "since", None):
+        live.since = live.prompt_msg.get("Time")        # 这件事从这一句算起（打回时由派活那边给第一次的时刻）
 
     # 由外部智能体（如 DSH、Claude Code）驱动的主体：整轮工作都在对方那边完成，这里只负责递话和把关。
     # Codex 也走这条路：它在自己的程序里想，要用的工具交回工作台执行（见 wp.connect.codex）。
@@ -393,20 +483,22 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
         return _external(k, agent, ai, text, from_label, ctx, live)
 
     # 以前的轮次只带文字；本轮内的工具往来则完整保留、只追加不改动。
-    messages = ai_client.start_messages(_history(agent))
+    # 省 token（AI 接入里选的，见 wp.agents.context）：只原样带最近几轮，更早的写成进展摘要放进系统提示
+    messages = ai_client.start_messages(_history(agent, context.prepare(k, agent, base, ctx.cancel, live)))
     supports = ai.get("SupportsTools", True) is not False
     if supports:
         _ensure_mcp(k, agent, ctx)
     defs = tools.definitions(k, agent, ctx) if supports else []
     system = system_prompt(k, agent, defs)          # 一轮之内保持不变
     model_tools = tools.for_model(defs)
+    # 一轮之内上下文超过定的大小，把前面的工具往来压成工作摘要再发（见 wp.agents.turn_compact）
+    squeeze = turn_compact.Squeeze(messages, system, model_tools)
     last_text = ""
     reminders = 0       # 还有下级的汇报没验收就想结束时，工作台提醒过它几次
     name = agent.get("Name", "")
 
-    step = -1
+    used = 0            # 这一轮连续用了几次工具（见 max_steps）
     while True:
-        step += 1
         # 用户插的话：在这一步开始前交给它。方向变了，步数重新算
         if live.has_pending:
             notes = live.take()
@@ -414,10 +506,12 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
                                                                   interrupt=any(n["interrupt"] for n in notes)))
             for n in notes:
                 live.delivered(n)
-            step = 0
-        if step >= MAX_STEPS:
-            note(k, agent, f"（这一轮已经连续操作了 {MAX_STEPS} 步，先停在这里。需要的话请让它继续。）")
-            return last_text
+            used = 0
+        limit, by_boss = steps_for(k, ctx)
+        if limit and used >= limit:
+            note(k, agent, steps_note(limit, by_boss))
+            return last_text + (steps_report(k, limit, by_boss) if from_agent is not None else "")
+        ai = _turn_ai(base, agent, live)
 
         # 这一步自己的取消开关：用户“打断”只停这一步，“停止”照旧停整轮
         sctx = ctx.step()
@@ -447,11 +541,20 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
                 updated(k, agent, b)
 
             try:
+                window = context.compact_window(ai)
+                if squeeze.due(window, messages):
+                    squeeze.compact(k, agent, ai, messages, window, sctx.cancel, live, lambda t: note(k, agent, t))
                 turn = ai_client.chat(k, ai, messages, system, model_tools, on_text,
                                       on_thinking if model.cfg(k).get("ShowThinking", True) else None, cancel=sctx.cancel)
+                squeeze.note_usage(turn.get("usage"), messages)
+                usage.add(live, turn.get("usage"))      # 这一步真实用了多少（对方报的），一轮结束时记到回答上
             except Exception as e:
                 if interrupted():
                     continue        # 它说到一半被用户打断：说出来的留在界面上，下一步开始前把插话交给它
+                # 模型说太长了：不等估算，马上把前面的往来压成摘要再发一次（没有可压的了就照常报错）
+                if turn_compact.too_long(e) and squeeze.compact(k, agent, ai, messages, context.compact_window(ai), sctx.cancel, live,
+                                                                lambda t: note(k, agent, t), forced=True):
+                    continue
                 # 工具结果里附了图片（读到的图片文件、汇报里带的图），模型却不收图片：去掉图片再试一次
                 said = str(e)
                 if isinstance(e, ai_client.AiError) and said.startswith("HTTP 4") and not said.startswith("HTTP 429")                         and ai_client.drop_tool_pictures(messages):
@@ -501,6 +604,7 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
 
             ai_client.append_assistant(messages, turn)
             results = [None] * len(calls)
+            used += len(calls)
 
             def run_one(i):
                 call = calls[i]
@@ -648,6 +752,9 @@ def _external(k, agent, ai, text, from_label, ctx, live):
         if kind == "break":
             end_bubble()
             return None
+        if kind == "usage":             # Codex、Claude Code 报的这一轮到现在的累计用量
+            usage.engine(live, data)
+            return None
         if kind == "updated" and isinstance(data, dict):
             updated(k, agent, data, force=True)
         return None
@@ -693,6 +800,14 @@ def reminder(names, prefix=""):
 
 # ───────────────────────── 系统提示 ─────────────────────────
 
+def _steps_hint(k) -> str:
+    limit, cap = max_steps(k), boss_steps_cap(k)
+    if not limit:
+        return "下级一轮里用工具的次数用户没有限制；想让一件小事别拖太久，可以用 max_steps 给它定一个次数。"
+    return (f"下级一轮里最多连续用 {limit} 次工具（读一个文件、改一处、跑一条命令各算一次），到了会被拦下、把没做完的情况告诉你。"
+            f"活很大时可以用 max_steps 给那一件事多定一些（最多 {cap}），小事也可以定少一点；一般不用填。")
+
+
 def team_note(k, agent, prefix=""):
     """团队方面的说明：直接下级有谁、怎么派活、能看谁的会话、能不能申请新建下级。只是说明，限制由工具强制执行。"""
     lines = []
@@ -703,10 +818,13 @@ def team_note(k, agent, prefix=""):
         lines.append("你的直接下级：")
         for kid in kids:
             role = (kid.get("Role") or "").strip()
-            lines.append(f"- 「{kid.get('Name', '')}」" + ("：" + role if role else ""))
+            think = effort.boss_note(model.find_ai(k, kid.get("AiId"))) if "delegate_task" in team else ""
+            lines.append(f"- 「{kid.get('Name', '')}」" + ("：" + role if role else "") + (f"（{think}）" if think else ""))
     if "delegate_task" in team:
         lines.append(f"适合下级做的事可以用 {prefix}delegate_task 交给直接下级（任务描述要写完整，它看不到你和用户的对话），"
-                     "几件互不相干的事可以同时交出去；简单的事自己做就行。")
+                     "几件互不相干的事可以同时交出去；简单的事自己做就行。"
+                     "派活时可以用 effort 按难易定对方要想多深：简单的用 low，要动脑的用 high，很难、错不起的才用 max；拿不准就不填。"
+                     + _steps_hint(k))
     if "send_back" in team:
         lines.append(f"下级做完会把汇报交回给你，你要认真检查：合格就用 {prefix}accept_report 验收通过；不合格就用 {prefix}send_back 打回，"
                      "写清楚哪里不行、要怎么改，它会接着改完再汇报。交出去的每一件事都验收通过了才算做完，然后再给出你的最终答复。"
@@ -786,8 +904,28 @@ def _server_brief(k, agent, prefix=""):
 
 
 def _now_line():
-    now = datetime.datetime.now()
+    now = _now()
     return f"现在是 {now:%Y-%m-%d %H:%M}（{WEEKDAYS[now.weekday()]}）。"
+
+
+def _now():
+    return datetime.datetime.now()
+
+
+def _today_line():
+    """
+    直接接入的模型、Codex 的系统提示里只写日期，具体时间写在每句话前面（stamp）。
+    这样系统提示一天之内不变，以前的聊天每次发出去都一模一样：DeepSeek、OpenAI 会自动缓存“和上一次开头完全一样”的部分，
+    命中的按便宜得多的价格算。以前把几点几分写在系统提示最后，每轮都不一样，后面整段聊天记录都对不上缓存。
+    """
+    now = _now()
+    return f"今天是 {now:%Y-%m-%d}（{WEEKDAYS[now.weekday()]}）。交给你的每句话开头的〔…〕是那句话发出的时间，最后一句的就是现在。"
+
+
+def stamp(m):
+    """一句话前面的发出时间（按存着的 Time 算，所以同一句话每次发出去都一样）。没有时间的老消息不加。"""
+    t = model.parse_time(m.get("Time"))
+    return f"〔{t:%Y-%m-%d %H:%M}〕\n" if t else ""
 
 
 def _who(k, agent):
@@ -839,6 +977,9 @@ def system_prompt(k, agent, defs):
             text += arch + "\n"
     if "knowledge_change" in names:                         # 它自己的知识点框架（现在的样子也带上，不用每次先查）
         text += knowledge.brief(k, agent) + "\n"
+    summary = context.summary_section(k, agent, model.find_ai(k, agent.get("AiId")))     # 省 token 时：更早的对话写成的摘要
+    if summary:
+        text += summary + "\n"
     for server, instructions in tools.mcp_servers_for(k, agent, [t for t in defs if tools.is_mcp(t["name"])]):
         text += (f"你可以使用外部服务「{server.get('Name', '')}」提供的工具（名字以 mcp__ 开头）"
                  + ("。" if server.get("AutoApprove") else "，每次使用用户都会先确认。") + "\n")
@@ -847,7 +988,7 @@ def system_prompt(k, agent, defs):
             text += f"该服务自带的使用说明（仅供参考）：{instructions[:1500] + '…' if len(instructions) > 1500 else instructions}\n"
     if not defs:
         text += "你当前只能对话，不能查看其他会话或操作文件。\n"
-    return text + _now_line()
+    return text + _today_line()
 
 
 def context_for(k, agent, prefix=""):
@@ -871,4 +1012,7 @@ def context_for(k, agent, prefix=""):
     if arch:
         text += arch + "\n"
     text += knowledge.brief(k, agent, prefix) + "\n"
+    summary = context.summary_section(k, agent, model.find_ai(k, agent.get("AiId")))
+    if summary:
+        text += summary + "\n"
     return text + _now_line()
