@@ -181,7 +181,7 @@ def send(k, agent_id, text, from_name="", attachments=None):
 
 
 def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False, attachments=None, effort="",
-                 steps=0, history="", since=None, compact=None):
+                 steps=0, history="", since=None, compact=None, server=""):
     """
     在调用的线程里让它做完这一轮，返回结果文字（派活、定时任务、工作流、同事商量用）。
     from_agent：把任务交下来的上级（dict）；ctx：上级那一轮的 RunContext（交给下级时）；cancel：外面的停止开关（threading.Event）。
@@ -193,6 +193,7 @@ def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from
     history：上级定的这件事带多少之前的内容（"summary" 只带摘要 / "none" 不带；空 = 照平时的），since：这件事从什么时候算起
     （打回时是第一次派活的时刻；不给就是这一句），见 wp.agents.context。
     compact：上级给这件事定的压缩大小（tokens，0 = 快到上限才压缩；None = 不另外定），只对 Claude Code、Codex 起作用。
+    server：上级指定这件事在哪台服务器上做（已经核对过是用户分配给它的）；它的服务器工具没写哪台时就用这一台。
     """
     agent = model.find_agent(k, agent_id)
     if agent is None:
@@ -205,6 +206,7 @@ def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from
     live.since = since
     live.compact = compact if isinstance(compact, int) else None
     live.attachments = [x for x in (attachments or []) if isinstance(x, dict)]
+    live.server = server or ""
     return _execute(k, agent, text, from_agent, from_name or "", live)
 
 
@@ -815,6 +817,20 @@ def _steps_hint(k) -> str:
             f"活很大时可以用 max_steps 给那一件事多定一些（最多 {cap}），小事也可以定少一点；一般不用填。")
 
 
+def _kid_servers(k, kid):
+    """下级能用哪几台服务器、各能做到哪一步（用户在「AI 团队」里分配的）：上级派活时据此决定这件事交给谁、去哪台做。"""
+    if not model.cfg(k).get("Servers"):
+        return ""
+    try:
+        st = importlib.import_module("wp.agents.server_tools")
+        got = st.granted(k, kid)
+        if not got:
+            return "。服务器：没有分配"
+        return "。能用的服务器：" + "、".join(f"「{s.get('Name')}」{st.access_text(k, kid, s)}" for s, _lv in got)
+    except Exception:
+        return ""
+
+
 def team_note(k, agent, prefix=""):
     """团队方面的说明：直接下级有谁、怎么派活、能看谁的会话、能不能申请新建下级。只是说明，限制由工具强制执行。"""
     lines = []
@@ -826,11 +842,13 @@ def team_note(k, agent, prefix=""):
         for kid in kids:
             role = (kid.get("Role") or "").strip()
             think = effort.boss_note(model.find_ai(k, kid.get("AiId"))) if "delegate_task" in team else ""
-            lines.append(f"- 「{kid.get('Name', '')}」" + ("：" + role if role else "") + (f"（{think}）" if think else ""))
+            lines.append(f"- 「{kid.get('Name', '')}」" + ("：" + role if role else "") + (f"（{think}）" if think else "")
+                         + (_kid_servers(k, kid) if "delegate_task" in team else ""))
     if "delegate_task" in team:
         lines.append(f"适合下级做的事可以用 {prefix}delegate_task 交给直接下级（任务描述要写完整，它看不到你和用户的对话），"
                      "几件互不相干的事可以同时交出去；简单的事自己做就行。"
                      "派活时可以用 effort 按难易定对方要想多深：简单的用 low，要动脑的用 high，很难、错不起的才用 max；拿不准就不填。"
+                     "要在服务器上做的事，用 server 写明去哪台：只能选那位下级能用的服务器（见上面），没有合适的就换一位下级，或者告诉用户去分配。"
                      + _steps_hint(k))
     if "send_back" in team:
         lines.append(f"下级做完会把汇报交回给你，你要认真检查：合格就用 {prefix}accept_report 验收通过；不合格就用 {prefix}send_back 打回，"

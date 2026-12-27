@@ -70,7 +70,8 @@ def team_tools(k, a):
                             _p("max_steps", "integer", _steps_help(k), False),
                             _p("history", "string", HISTORY_HELP, False),
                             _p("compact_at", "string", COMPACT_HELP, False),
-                            _p("images", "array", IMAGES_HELP, False)))
+                            _p("images", "array", IMAGES_HELP, False),
+                            _p("server", "string", SERVER_HELP, False)))
     # 上级验收（用户在「团队设置」里打开的）：能派活的上级，还要能验收、打回下级的汇报
     if c.get("RequireReview") and any(t["name"] == "delegate_task" for t in tools):
         tools.append(define("accept_report", "验收通过一位直接下级的汇报：你检查过了，它做的这件事合格。",
@@ -319,6 +320,32 @@ def _context_choices(k, target, args, item=None):
     return mode, value, {"history": mode if mode != "all" else "", "compact": raw_compact if value is not None else ""}, "；".join(notes)
 
 
+SERVER_HELP = ("这件事要在哪台服务器上做（服务器的名称）：只能选这位下级能用的服务器——每位下级能用哪几台、能做到哪一步，"
+               "见“你的直接下级”那一段。不涉及服务器就不填。")
+
+
+def _server_choice(k, target, wanted):
+    """
+    上级派活时指定的服务器：只能是用户分配给这位下级的（不改任何权限，只是说清楚这件事去哪台做）。
+    返回 (服务器的名称 或 ""、出错时给上级看的话)。
+    """
+    wanted = (wanted or "").strip()
+    if not wanted:
+        return "", None
+    from wp.agents import server_tools
+    servers = model.cfg(k).get("Servers") or []
+    server = next((s for s in servers if (s.get("Name") or "").strip().lower() == wanted.lower()), None)
+    name = target.get("Name", "")
+    got = server_tools.granted(k, target)
+    can = "、".join(f"「{s.get('Name')}」（{server_tools.access_text(k, target, s)}）" for s, _lv in got) or "一台都没有"
+    if server is None:
+        return None, (f"没有名叫「{wanted}」的服务器。「{name}」能用的服务器：{can}。")
+    if server_tools.access_of(k, target, server) <= 0:
+        return None, (f"用户没有把服务器「{server.get('Name')}」分配给「{name}」，这件事不能交给它在那台上做。它能用的服务器：{can}。"
+                      "可以换一位能用这台服务器的下级，或者告诉用户到「AI 团队 → AI 明细」里给它开。")
+    return server.get("Name") or wanted, None
+
+
 def delegate(k, a, args, ctx):
     from wp.agents import run_context, runner
     target = team_util.by_name(k, _s(args, "agent"))
@@ -347,10 +374,14 @@ def delegate(k, a, args, ctx):
     atts, error = _sender_images(k, a, args)
     if atts is None:
         return tools_files.fail(error + "。任务没有交出去。", "图片附不上")
+    server, error = _server_choice(k, target, _s(args, "server"))
+    if server is None:
+        return tools_files.fail(error + "任务没有交出去。", "这台服务器它用不了")
+    task = (f"【这件事在服务器「{server}」上做】\n" if server else "") + (_s(args, "task") or "")
     since = model.now_text()            # 这件事从这一刻算起（打回时“这件事前面的来回”从这里开始）
     try:
-        reply = runner.run_and_wait(k, target["Id"], _s(args, "task"), from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
-                                    history=history, since=since, compact=compact)
+        reply = runner.run_and_wait(k, target["Id"], task, from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
+                                    history=history, since=since, compact=compact, server=server)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             raise
@@ -358,7 +389,8 @@ def delegate(k, a, args, ctx):
     text = (reply if (reply or "").strip() else "（对方没有给出文字结果）") + (f"\n\n（工作台说明：{said}。）" if said else "")
     if not review:
         return _with_report_images(k, target, tools_files.ok(text, f"「{name}」已完成{_sent_note(atts)}"), reply)
-    item = ctx.job.add(a["Id"], target["Id"], _s(args, "task"))
+    item = ctx.job.add(a["Id"], target["Id"], task)
+    item["server"] = server         # 打回重做时还在这台服务器上做
     item["effort"] = want           # 打回重做时不另外定，就还用这一档
     item["steps"] = asked
     item.update(keep)               # 带多少以前的内容、什么时候压缩：打回时不另外定就照这次的
@@ -436,7 +468,7 @@ def send_back(k, a, args, ctx):
     item.update(keep)
     try:
         reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
-                                    history=history, since=item.get("since"), compact=compact)
+                                    history=history, since=item.get("since"), compact=compact, server=item.get("server") or "")
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             item["awaiting"] = True     # 改到一半被打断了：上一次的汇报照旧等着验收，不能就这么算了

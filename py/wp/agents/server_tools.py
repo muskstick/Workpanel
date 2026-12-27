@@ -403,6 +403,9 @@ def _dispatch(k, agent, name, args, ctx):
     got = granted(k, agent)
     wanted = (_str(args, "server") or "").strip()
     names = "、".join("「" + (s.get("Name") or "") + "」" for s, _ in got)
+    assigned = (getattr(getattr(ctx, "live", None), "server", "") or "").strip()     # 上级派活时指定的那台
+    if not wanted and assigned:
+        wanted = assigned
     if not wanted:
         if len(got) != 1:
             return _refuse(f"分配给你的服务器不止一台，请用 server 参数说明是哪一台：{names}。", "没说是哪台服务器")

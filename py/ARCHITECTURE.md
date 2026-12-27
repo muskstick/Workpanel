@@ -295,6 +295,10 @@ Arch = {
 - `ai_client.chat`：一段流式数据都没读到，就把服务器回的内容拿来说明原因（`_not_stream`），不再当成空回复；一次回整段的 OpenAI 格式照样读（`_whole_openai`）；流里是另一种接口的格式（`_check_shape`）就说接口类型选错了。`test`：连上了但一个字都没回，不算成功。401/403 里服务器说不支持你所在的地区时（OpenAI 的 unsupported_country），提示设代理（`region_hint`，模型列表也用）。
 - `presets.format_hint(接口类型, 地址)`：地址的样子和接口类型对不上（OpenAI 类型配 …/anthropic、Claude 类型配 OpenAI 样子的地址），设置页用红字提示；正好是套餐地址时指名让用户选那个套餐（由 Claude Code 调用）。「获取最新模型」遇到这种对不上的直接报这句；HTTP 200 里写着的错误（智谱 {"code":…, "msg":…, "success":false}）也认得出：404 一类当作“没有提供列表”（套餐就用预设里的模型），鉴权一类当作密钥问题（`model_catalog._check_error_body`）。测试：tests/test_ai_replies.py。
 
+## 派活时指定服务器（2026-12-27）
+
+- 上级的系统提示里“你的直接下级”每人后面写着能用哪几台服务器、各能做到哪一步（`runner._kid_servers`）。`delegate_task` 多一个 `server`：只能选用户分配给那位下级的（`tools_team._server_choice`，不改任何权限），任务前面加「【这件事在服务器「…」上做】」，记在这一轮的 `live.server`；下级的服务器工具没写 server 时用它（`server_tools._dispatch`）；打回时照旧（job 里的 `server`）。分配服务器本身仍然只能由用户在「AI 明细」里做。测试：tests/test_server_route.py。
+
 ## 自测
 
 - 每一块在 `py/tests/test_<块>.py` 写不开窗口的自测：`os.environ["QT_QPA_PLATFORM"]="offscreen"`、`WORKPANEL_PY_DATA` 指到临时文件夹、`k.runtime["auto_answer"]` 代替用户点按钮。
