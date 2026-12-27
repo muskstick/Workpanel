@@ -24,6 +24,7 @@ import threading
 import time
 
 from wp.agents import attachments as attaching
+from wp.agents import resume as resuming
 from wp.agents import context, knowledge, panel_tools, panel_tools_arch, run_context, team_util, tools, tools_files, tools_team, usage
 from wp.agents import turn_compact
 from wp.connect import ai_client, effort, net
@@ -346,6 +347,8 @@ def _execute(k, agent, text, from_agent, from_name, live):
                 why = f"（已停止：{cause}，这件事先停在这里）" if cause else "（已停止：交代这件事的上级被用户打断了，这件事先停在这里）"
             elif getattr(live, "withdrawn", False):
                 why = ""                # 用户撤回了开启这一轮的那句话：会话里那句话已经标成“已撤回”，不再多记一行
+            elif k.runtime.get("closing") and getattr(live, "top", False):
+                why = "（工作台关闭了，这一轮被打断。下次打开工作台时会问你要不要让它接着做）"
             else:
                 why = "（已停止）"
             if why:
@@ -374,6 +377,8 @@ def _execute(k, agent, text, from_agent, from_name, live):
         if getattr(live, "top", False):
             # 这一轮结束了：关掉它的开关，这样还挂在这一轮上的东西（没人回答的确认框、被丢下的下级任务）都会跟着结束
             ctx.cancel.set()
+            if not k.runtime.get("closing"):
+                resuming.clear(k, agent)    # 正常结束（做完、出错、点了停止）；工作台关闭时被打断的留着，下次打开再问
         store.save(k)
         # 一整件事结束了（你或定时任务交代的那一轮，不是交给下级的那些）：界面据此提醒你（见 wp.ui.notify）
         k.bus.emit("run-finished", agent["Id"], bool(getattr(live, "top", False)), how)
@@ -476,6 +481,8 @@ def _loop(k, agent, text, from_agent, from_name, ctx, live):
     live.prompt_msg = add_message(k, agent, model.new_message("user", text, From=from_label, **extra))     # 撤回时认它（见 can_withdraw）
     if getattr(live, "history", "") and not getattr(live, "since", None):
         live.since = live.prompt_msg.get("Time")        # 这件事从这一句算起（打回时由派活那边给第一次的时刻）
+    if getattr(live, "top", False):
+        resuming.mark(k, agent, text, from_label)      # 最外层的一轮：记下来，工作台关掉（或意外退出）以后还能接着做
 
     # 由外部智能体（如 DSH、Claude Code）驱动的主体：整轮工作都在对方那边完成，这里只负责递话和把关。
     # Codex 也走这条路：它在自己的程序里想，要用的工具交回工作台执行（见 wp.connect.codex）。

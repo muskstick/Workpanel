@@ -3,11 +3,113 @@
 会转到界面线程弹框，等用户点完再返回。
 
 测试时不弹框：k.runtime["auto_answer"] = 函数(标题, 正文, 按钮列表) -> 要点的按钮文字（或 None 表示关掉）。
+
+问一句、提示用的是自己画的框（AskBox），不用系统的消息框：系统的消息框正文多长就撑多高，确认一条很长的命令时
+框比屏幕还高，按钮跑到屏幕外面点不到。AskBox 的正文放在能滚动的区域里（最高占屏幕的 60%），很长、不带空格的命令也会折行，
+按钮一直在最下面看得见。
 """
 import threading
 import time
 
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
+
+BOX_WIDTH = 760             # 框最宽这么多像素（屏幕小就再窄一点）
+BODY_SHARE = 0.6            # 正文最高占屏幕高度的这么多，再长就在框里滚动
+
+
+class AskBox(QtWidgets.QDialog):
+    """
+    问一句的框：图标 + 正文（只读、能选中复制、太长就滚动）+（可选）详细内容 + 一排按钮。
+    chosen：用户点的按钮文字；按 Esc 或点右上角关掉 = 点最后一个按钮（和以前的系统消息框一样）。
+    """
+
+    def __init__(self, parent, title, text, buttons, default=None, kind="question", detail=None):
+        super().__init__(parent)
+        self.setObjectName("Ask")
+        self.setWindowTitle(title)
+        self.buttons = list(buttons)
+        self.chosen = None
+        screen = (parent.screen() if parent is not None else None) or QtGui.QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen is not None else QtCore.QRect(0, 0, 1280, 800)
+        width = max(380, min(BOX_WIDTH, int(area.width() * 0.9)))
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(10)
+
+        row = QtWidgets.QHBoxLayout()
+        row.setSpacing(12)
+        icon = QtWidgets.QLabel()
+        which = {"warning": QtWidgets.QStyle.StandardPixmap.SP_MessageBoxWarning,
+                 "info": QtWidgets.QStyle.StandardPixmap.SP_MessageBoxInformation}.get(
+            kind, QtWidgets.QStyle.StandardPixmap.SP_MessageBoxQuestion)
+        icon.setPixmap(self.style().standardIcon(which).pixmap(32, 32))
+        row.addWidget(icon, 0, QtCore.Qt.AlignmentFlag.AlignTop)
+        self.body = QtWidgets.QTextEdit()
+        self.body.setObjectName("AskText")
+        self.body.setReadOnly(True)
+        self.body.setPlainText(text or "")
+        self.body.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        self.body.setStyleSheet("QTextEdit { background: transparent; }")
+        self.body.setWordWrapMode(QtGui.QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)      # 很长的命令也折行
+        self.body.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.body.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.body.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse |
+                                          QtCore.Qt.TextInteractionFlag.TextSelectableByKeyboard)
+        row.addWidget(self.body, 1)
+        lay.addLayout(row, 1)
+
+        self.detail = None
+        if detail:
+            self.detail_btn = QtWidgets.QPushButton("显示详细内容 ▾")
+            self.detail_btn.setObjectName("AskDetailBtn")
+            self.detail_btn.setCheckable(True)
+            self.detail = QtWidgets.QPlainTextEdit(detail)
+            self.detail.setObjectName("AskDetail")
+            self.detail.setReadOnly(True)
+            self.detail.setMaximumHeight(int(area.height() * 0.25))
+            self.detail.hide()
+            self.detail_btn.toggled.connect(self._show_detail)
+            lay.addWidget(self.detail_btn, 0, QtCore.Qt.AlignmentFlag.AlignLeft)
+            lay.addWidget(self.detail)
+
+        bar = QtWidgets.QHBoxLayout()
+        bar.addStretch(1)
+        self.made = []
+        for i, label in enumerate(self.buttons):
+            b = QtWidgets.QPushButton(label)
+            b.setObjectName(f"AskBtn_{i}")
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda _=False, label=label: self._pick(label))
+            bar.addWidget(b)
+            self.made.append(b)
+        lay.addLayout(bar)
+        if self.made:
+            i = self.buttons.index(default) if default in self.buttons else 0
+            self.made[i].setDefault(True)
+            self.made[i].setFocus()
+
+        # 正文的高度：按内容来，最高占屏幕的 BODY_SHARE，再长就在框里滚动；按钮一直在下面
+        body_width = width - 18 - 18 - 32 - 12
+        doc = self.body.document()
+        doc.setTextWidth(body_width - 6)
+        need = int(doc.size().height()) + 8
+        self.body.setFixedHeight(max(44, min(need, int(area.height() * BODY_SHARE))))
+        self.resize(width, self.sizeHint().height())
+
+    def _pick(self, label):
+        self.chosen = label
+        self.accept()
+
+    def _show_detail(self, on):
+        self.detail.setVisible(on)
+        self.detail_btn.setText("收起详细内容 ▴" if on else "显示详细内容 ▾")
+        self.adjustSize()
+
+    def reject(self):
+        # 按 Esc、点右上角关掉：和点最后一个按钮一样（通常是“取消”“拒绝”）
+        if self.buttons:
+            self.chosen = self.buttons[-1]
+        super().reject()
 
 
 def _parent(k):
@@ -86,30 +188,16 @@ def ask(k, title, text, buttons=("确定", "取消"), default=None, danger=False
         return auto(title, text, list(buttons))
 
     def show():
-        box = QtWidgets.QMessageBox(_parent(k))
+        labels = list(buttons)
+        first = default if default in labels else (labels[-1] if danger and labels else labels[0] if labels else None)
+        box = AskBox(_parent(k), title, text, labels, first, "warning" if danger else "question", detail)
         _close_when(box, cancel)
         if attention:
             get_attention(k, box)
-        box.setObjectName("Ask")
-        box.setWindowTitle(title)
-        box.setText(text)
-        if detail:
-            box.setDetailedText(detail)
-        box.setIcon(QtWidgets.QMessageBox.Icon.Warning if danger else QtWidgets.QMessageBox.Icon.Question)
-        made = []
-        for i, label in enumerate(buttons):
-            role = QtWidgets.QMessageBox.ButtonRole.AcceptRole if i == 0 else QtWidgets.QMessageBox.ButtonRole.RejectRole
-            b = box.addButton(label, role)
-            b.setObjectName(f"AskBtn_{i}")
-            made.append(b)
-        if made:
-            box.setDefaultButton(made[buttons.index(default)] if default in buttons else made[-1 if danger else 0])
-            box.setEscapeButton(made[-1])
         box.exec()
         if cancel is not None and cancel.is_set():
             return None
-        clicked = box.clickedButton()
-        return clicked.text() if clicked in made else None
+        return box.chosen
     return _on_ui(k, show)
 
 
@@ -125,11 +213,8 @@ def info(k, title, text):
         return
 
     def show():
-        box = QtWidgets.QMessageBox(_parent(k))
+        box = AskBox(_parent(k), title, text, ["确定"], "确定", "info")
         box.setObjectName("Info")
-        box.setWindowTitle(title)
-        box.setText(text)
-        box.setIcon(QtWidgets.QMessageBox.Icon.Information)
         box.exec()
     _on_ui(k, show)
 

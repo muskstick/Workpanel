@@ -280,6 +280,21 @@ Arch = {
 - 发给 AI：`runner.send(k, id, text, attachments=[...])`；`attachments.parts(atts)` 给出中性片段 `{"type":"text"}` / `{"type":"image","media_type","data"}`，ai_client 换成 OpenAI 的 image_url / Claude 的 image 块；以前消息里的图片只重发最近 `HISTORY_IMAGES` 张。Claude Code 由 `claude_code.with_attachments` 换成图片块；ACP 智能体说过 `promptCapabilities.image` 才直接收图片，不然只告诉它图片存在哪里（`acp.attachment_blocks`）。外部智能体从 `ctx.attachments` 拿附件。
 - 聊天记录里图片显示成小图（AttachThumb），文件是一行名字（AttachFile），点一下用系统默认的程序打开（`open_hook`）。测试：tests/test_attachments.py（用 tools\mock_server.py 当假的 AI）。
 
+## 关掉以后接着做（2026-12-08）
+
+- wp/agents/resume.py：每一轮最外层的任务（用户发的话、定时任务、工作流）开始时，在主体上记 `Unfinished`（Task、From、Since、Mark）并马上存盘；正常结束（做完、出错、用户点停止、撤回）就清掉，工作台关闭时被打断的（`k.runtime["closing"]`）留着，意外退出本来就留着。
+- 打开工作台（`wp.app.started` 过 1.5 秒）→ `resume.offer`：列出来问「接着做 / 不用了」。接着做 = 发一句以「【工作台重新打开了】」开头的话：原来的任务；直接接入的 AI 再附上会话里记下的、上一轮做过的操作；提醒先查清楚、做过就不能撤销的不要重复做。它正忙就隔 2 秒再看。接着做的那一轮再被打断，记录里还是最初的任务。
+- 关窗口：内核的 closeEvent 先问 `wp.app.may_close`（→ `resume.ask_close`）：有 AI 在干活就问「关掉 / 不关了」。这一处在内核里，改了要重开工作台才生效。测试：tests/test_resume.py。
+
+## 问一句的框（2026-12-09）
+
+- `dialogs.ask` / `confirm` / `info` 用自己画的 `AskBox`，不用系统的 QMessageBox：正文在能滚动的只读框里（最高占屏幕 60%，很长的命令也折行，能选中复制），按钮一直在最下面；Esc、点右上角关掉 = 最后一个按钮；危险的问题默认是最后一个按钮。按钮 objectName 还是 AskBtn_<序号>。测试：tests/test_askbox.py（真的弹框，用定时器去点）。
+
+## AI 回的东西不对劲时（2026-12-11）
+
+- `ai_client.chat`：一段流式数据都没读到，就把服务器回的内容拿来说明原因（`_not_stream`），不再当成空回复；一次回整段的 OpenAI 格式照样读（`_whole_openai`）；流里是另一种接口的格式（`_check_shape`）就说接口类型选错了。`test`：连上了但一个字都没回，不算成功。401/403 里服务器说不支持你所在的地区时（OpenAI 的 unsupported_country），提示设代理（`region_hint`，模型列表也用）。
+- `presets.format_hint(接口类型, 地址)`：地址的样子和接口类型对不上（OpenAI 类型配 …/anthropic、Claude 类型配 OpenAI 样子的地址），设置页用红字提示；正好是套餐地址时指名让用户选那个套餐（由 Claude Code 调用）。「获取最新模型」遇到这种对不上的直接报这句；HTTP 200 里写着的错误（智谱 {"code":…, "msg":…, "success":false}）也认得出：404 一类当作“没有提供列表”（套餐就用预设里的模型），鉴权一类当作密钥问题（`model_catalog._check_error_body`）。测试：tests/test_ai_replies.py。
+
 ## 自测
 
 - 每一块在 `py/tests/test_<块>.py` 写不开窗口的自测：`os.environ["QT_QPA_PLATFORM"]="offscreen"`、`WORKPANEL_PY_DATA` 指到临时文件夹、`k.runtime["auto_answer"]` 代替用户点按钮。

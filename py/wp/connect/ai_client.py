@@ -362,7 +362,7 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
                 err = _read_error(resp)
             status = resp.status_code
             # 分“国内版 / 国际版”的服务，密钥被拒绝最常见的原因是版本没对上
-            region = presets.wrong_region_hint(base_url) if status in (401, 403) else ""
+            region = (region_hint(err) or presets.wrong_region_hint(base_url)) if status in (401, 403) else ""
             said = extract_error(err)
             # 选了思考程度、对方又说不认：告诉用户改哪里（不悄悄去掉再试，免得以为选的那一档生效了）
             picky = ("（可能是「思考程度」引起的：到「设置 → AI 接入」把它改回「默认」再试）"
@@ -379,9 +379,13 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
                         net.abort(resp)
                         return
             threading.Thread(target=watch, name="wp-ai-cancel", daemon=True).start()
+        seen = 0                # 认得出的流式数据有几段
+        other = []              # 不是流式数据的那些行（服务器回的是别的东西时，拿它说明原因）
         try:
             for line in _lines(resp):
                 if not line.startswith("data:"):
+                    if line.strip() and not line.startswith(("event:", "id:", "retry:", ":")) and sum(map(len, other)) < 4000:
+                        other.append(line)
                     continue
                 payload = line[5:].strip()
                 if not payload:
@@ -393,6 +397,8 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
                 except ValueError:
                     continue
                 if isinstance(root, dict):
+                    _check_shape(root, claude, ai, base_url)
+                    seen += 1
                     stream.feed(root, on_text, on_thinking)
         except _NETWORK_ERRORS() as e:
             if cancel is not None and cancel.is_set():
@@ -402,12 +408,79 @@ def chat(k, ai, messages, system="", tools=None, on_text=None, on_thinking=None,
             done.set()
         if cancel is not None and cancel.is_set():
             raise Cancelled("已停止")
+        if not seen:
+            # 有的服务不管要没要流式，都一次回一整段（OpenAI 的非流式格式）：照样读出来；别的读不懂的就说清楚
+            whole = None if claude else _whole_openai("\n".join(other))
+            if whole is None:
+                raise AiError(_not_stream("\n".join(other), claude, ai, base_url))
+            stream.feed(whole, on_text, on_thinking)
         return stream.finish(on_text, on_thinking)
     finally:
         try:
             resp.close()
         except Exception:
             pass
+
+
+def _type_name(claude):
+    return "Claude 原生接口" if claude else "OpenAI 兼容接口"
+
+
+def _check_shape(root, claude, ai, base_url):
+    """流式数据是另一种接口的格式：说明接口类型选错了（不然读出来是空的，看着像“没回复”）。"""
+    if claude and isinstance(root.get("choices"), list):
+        raise AiError("这个地址回的是 OpenAI 兼容接口的格式，现在的接口类型是「Claude 原生接口」：请到「设置」把接口类型改成「OpenAI 兼容接口」。")
+    if not claude and "choices" not in root and root.get("type") in ("message_start", "content_block_start", "content_block_delta", "message_delta", "ping"):
+        hint = presets.format_hint(ai.get("Protocol"), base_url)
+        raise AiError("这个地址回的是 Claude 接口的格式，现在的接口类型是「OpenAI 兼容接口」。" +
+                      (hint or "请到「设置」把接口类型改成「Claude 原生接口」。"))
+
+
+def _whole_openai(raw):
+    """一整段的 OpenAI 回复（{"choices": [{"message": …}]}）换成一段流式数据的样子；不是这种格式返回 None。"""
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        return None
+    choices = doc.get("choices") if isinstance(doc, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict):
+        return None
+    delta = {"content": msg.get("content") or ""}
+    if msg.get("reasoning_content"):
+        delta["reasoning_content"] = msg["reasoning_content"]
+    calls = [dict(tc, index=i) for i, tc in enumerate(msg.get("tool_calls") or []) if isinstance(tc, dict)]
+    if calls:
+        delta["tool_calls"] = calls
+    return {"choices": [{"index": 0, "delta": delta, "finish_reason": choices[0].get("finish_reason")}]}
+
+
+def _not_stream(raw, claude, ai, base_url):
+    """服务器回了内容，但不是对话的流式回复（常见：接口类型和地址对不上，服务器回了一段 JSON 报错，状态却是 200）。"""
+    said = ""
+    try:
+        doc = json.loads(raw)
+        if isinstance(doc, dict):
+            err = doc.get("error")
+            said = (err.get("message") if isinstance(err, dict) else err if isinstance(err, str) else "") or \
+                doc.get("msg") or doc.get("message") or doc.get("detail") or ""
+            said = said if isinstance(said, str) else json.dumps(said, ensure_ascii=False)
+    except ValueError:
+        pass
+    said = shorten(said or raw or "（什么都没有）")
+    hint = presets.format_hint(ai.get("Protocol"), base_url) or \
+        f"多半是「接口类型」（现在是「{_type_name(claude)}」）和「接口地址」没对上，或者模型名称不对。请照服务商的文档核对。"
+    return f"服务器没有按「{_type_name(claude)}」的格式回复，它回的是：{said}。{hint}"
+
+
+def region_hint(raw):
+    """服务器说不对你所在的地区提供服务（OpenAI 对一些国家和地区是这样）：告诉用户设代理。"""
+    text = (raw or "").lower()
+    if "unsupported_country" in text or "country, region, or territory not supported" in text:
+        return "（它不对你现在所在的地区提供服务——看的是你这台电脑连出去的 IP。请在这个 AI 的「代理」一栏填一个它支持的地区的代理，再试。）"
+    return ""
 
 
 def _NETWORK_ERRORS():
@@ -833,6 +906,11 @@ def test(k, ai, timeout=45):
     try:
         reply = simple(k, ai, "你好，请用一句话介绍你自己。", cancel=cancel)
         via = net.describe(net.proxy_of(ai), k)
+        if not (reply or "").strip():
+            # 连上了、也没报错，可是一个字都没回：多半是接口类型和地址没对上，不能算成功
+            hint = presets.format_hint(ai.get("Protocol"), (ai.get("BaseUrl") or "").strip()) or \
+                "请检查「接口类型」和「接口地址」是不是对得上（照服务商的文档），模型名称有没有填对。"
+            return False, "连上了，但 AI 一个字都没有回。" + hint
         return True, "连接成功" + (f"（{via}）" if via else "") + "。AI 的回复：\n" + reply.strip()
     except Exception as e:
         if cancel.is_set():

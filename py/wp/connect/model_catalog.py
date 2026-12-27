@@ -107,6 +107,11 @@ def fetch(k, ai, cancel=None):
     if not ok:
         raise CatalogError("请先填好接口地址。")
     host = u.hostname
+    # 接口类型和地址对不上（比如 OpenAI 兼容接口配了套餐的 Claude 格式地址）：取到的东西读不懂，直接说清楚该怎么改
+    if not _is_plan(ai):
+        mismatch = presets.format_hint(ai.get("Protocol"), base_url)
+        if mismatch:
+            raise CatalogError(mismatch)
     key = key_of(ai)
     claude = ai.get("Protocol") == "anthropic" or _is_plan(ai)
     proxy = net.proxy_of(ai)            # 这个 AI 单独设了代理的话，查模型列表也从那里走
@@ -178,14 +183,44 @@ def _send(k, proxy, url, headers, base_url, key, plan, cancel):
     if status in (404, 405, 501):
         raise _NoList(status)
     if status in (401, 403):
+        from wp.connect import ai_client
+        region = ai_client.region_hint(text)
+        if region:
+            raise CatalogError(f"服务拒绝了（HTTP {status}）{region}")
+        said = _short(ai_client.extract_error(text)).rstrip("。. ")
         raise CatalogError("这个服务要先填上密钥，才能看它的模型列表。" if not key
-                           else f"密钥被拒绝了（HTTP {status}）。" + presets.wrong_region_hint(base_url, plan).strip())
+                           else f"密钥被拒绝了（HTTP {status}）" + (f"：{said}" if said else "") + "。" +
+                           presets.wrong_region_hint(base_url, plan).strip())
     if status >= 300:
         raise CatalogError(f"服务返回了错误（HTTP {status}）：{_short(text)}")
     try:
-        return json.loads(text)
+        doc = json.loads(text)
     except ValueError:
         raise CatalogError("服务返回的内容不是模型列表：" + _short(text))
+    _check_error_body(doc, base_url, key, plan)
+    return doc
+
+
+def _check_error_body(doc, base_url, key, plan):
+    """
+    有的服务出错时也回 HTTP 200，错误写在内容里（智谱：{"code": 500, "msg": "404 NOT_FOUND", "success": false}、
+    {"code": 1001, "msg": "Authentication parameter not received…"}）。不认出来的话，看着像“模型列表是空的”。
+    """
+    if not isinstance(doc, dict) or isinstance(doc.get("data"), list) or isinstance(doc.get("models"), list):
+        return
+    err = doc.get("error")
+    msg = (err.get("message") if isinstance(err, dict) else err if isinstance(err, str) else "") or doc.get("msg") or doc.get("message") or ""
+    failed = doc.get("success") is False or err is not None or (doc.get("code") not in (None, 0, 200, "0", "200") and msg)
+    if not failed:
+        return
+    msg = msg if isinstance(msg, str) else json.dumps(msg, ensure_ascii=False)
+    low = msg.lower()
+    if "404" in low or "not_found" in low or "not found" in low:
+        raise _NoList(404)
+    if "auth" in low or "api key" in low or "apikey" in low or str(doc.get("code")) in ("1000", "1001", "1002", "1003", "401", "403"):
+        raise CatalogError("这个服务要先填上密钥，才能看它的模型列表。" if not key else
+                           f"密钥被拒绝了：{_short(msg)}。" + presets.wrong_region_hint(base_url, plan).strip())
+    raise CatalogError("服务返回了错误：" + _short(msg))
 
 
 def _parse(root):

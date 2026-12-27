@@ -219,6 +219,14 @@ class Window(QtWidgets.QMainWindow):
         self._toast_timer.start()
 
     def closeEvent(self, event):
+        # 有 AI 在干活时先问（wp.app.may_close）；用户说不关就不关
+        try:
+            ok = importlib.import_module("wp.app").may_close(self._k)
+        except Exception:
+            ok = True
+        if not ok:
+            event.ignore()
+            return
         try:
             self._k.shutdown()
         finally:

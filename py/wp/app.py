@@ -49,6 +49,23 @@ def _each(k, which, where):
 
 def started(k):
     _each(k, "start", "启动后台服务")
+    k.later(lambda: _offer_resume(k), 1500)        # 上次关闭（或意外退出）时没做完的任务：问要不要接着做
+
+
+def _offer_resume(k):
+    try:
+        importlib.import_module("wp.agents.resume").offer(k)
+    except Exception:
+        k.report(sys.exc_info(), "接着做上次没做完的任务")
+
+
+def may_close(k) -> bool:
+    """关窗口之前（内核调用）：有 AI 在干活就先问用户。出了错也让它关。"""
+    try:
+        return bool(importlib.import_module("wp.agents.resume").ask_close(k))
+    except Exception:
+        k.report(sys.exc_info(), "关闭工作台")
+        return True
 
 
 def stopping(k):

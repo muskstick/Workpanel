@@ -1425,7 +1425,12 @@ class AisView(QtWidgets.QWidget):
                                  "按它的规则那个地址只给指定的编程工具用，工作台不直接调用它。")
             elif not model.is_external(ai):
                 plan_name = plan_only(url) if plan_only else None
-                if plan_name:
+                fmt = preset_fn("format_hint")
+                mismatch = fmt(ai.get("Protocol"), url) if fmt else ""
+                if mismatch:
+                    warn = True             # 接口类型和地址对不上：服务器回的东西读不懂，「测试连接」也不会成功
+                    text = mismatch
+                elif plan_name:
                     warn = True
                     text = (f"这是「{plan_name}」套餐专用的地址。按它的使用规则，套餐只能在指定的编程工具里用；像这样由工作台直接调用，"
                             "可能被限制权益甚至封号。请改用上面预设里「套餐 / 订阅」那一组，由官方的 Claude Code 程序去调用。")

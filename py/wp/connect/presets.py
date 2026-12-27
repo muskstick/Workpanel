@@ -260,6 +260,43 @@ def recognize(base_url, plan=False):
     return same[0] if same else None
 
 
+def plan_preset(base_url):
+    """这个地址正好是某个“经 Claude Code 调用的套餐”预设的地址（主机一样、路径对得上）：返回那个预设；不是返回 None。"""
+    host, path = host_of(base_url), path_of(base_url)
+    if not host:
+        return None
+    for p in all_presets():
+        if p.get("Plan") and p.get("BaseUrl") and host_of(p["BaseUrl"]) == host:
+            want = path_of(p["BaseUrl"])
+            if path == want or path.startswith(want + "/"):
+                return p
+    return None
+
+
+OPENAI_SHAPED = ("/chat/completions", "/compatible-mode", "/paas/v4", "/openai", "/api/v3", "/v1/chat")
+
+
+def format_hint(protocol, base_url):
+    """
+    「接口类型」和「接口地址」对不上时的提示（按地址的样子判断）；对得上（或看不出来）返回 ""。
+    比如把套餐给 Claude Code 用的 Claude 格式地址（…/api/anthropic）配上「OpenAI 兼容接口」：服务器回的东西工作台读不懂，
+    以前「测试连接」还会显示“连接成功”、回复却是空的（2026-12-11 用户遇到的）。
+    """
+    path = path_of(base_url)
+    if not path and not host_of(base_url):
+        return ""
+    if protocol == "openai" and "/anthropic" in path:
+        plan = plan_preset(base_url)
+        if plan is not None:
+            return (f"这是「{plan.get('Family')}」{plan.get('Region')}的套餐地址：给 Claude Code 用的、Claude 格式的接口，"
+                    "选「OpenAI 兼容接口」读不懂它的回复；而且套餐按规则只能在指定的编程工具里用。"
+                    f"请在上面的列表里选「{plan.get('Label')}」，由 Claude Code 去调用。")
+        return "这个地址看起来是 Claude 格式的接口（地址里有 /anthropic），选「OpenAI 兼容接口」读不懂它的回复：接口类型请选「Claude 原生接口」。"
+    if protocol == "anthropic" and any(x in path for x in OPENAI_SHAPED):
+        return "这个地址看起来是 OpenAI 兼容的接口，选「Claude 原生接口」读不懂它的回复：接口类型请选「OpenAI 兼容接口」。"
+    return ""
+
+
 def plan_only_name(base_url):
     """这个地址如果是某家“套餐专用”的地址，返回套餐的名字；否则返回 None。"""
     host = host_of(base_url)
