@@ -2,6 +2,7 @@
 「设置 → 程序」。C# 版这一页是“检查更新 / 编译并换上新版本 / 退回上一个版本”；Python 版不用编译、也不从 GitHub 换版本：
 改了源代码马上自动生效。所以这一页讲清楚数据和源代码各在哪、改动是怎么生效的，显示这次打开以后自动载入了几次、
 最近出过什么问题，并且可以在资源管理器里打开这两个文件夹。
+最上面一张「AI 做完事时提醒我」：你不在工作台时要不要在 Windows 右下角弹通知（三档，见 wp.ui.notify），可以「发一条试试」。
 """
 import platform
 import sys
@@ -11,7 +12,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from wp import kernel
 from wp.core import model, share, store
-from wp.ui import dialogs, theme
+from wp.ui import dialogs, notify, theme
 
 INTRO = ("这是工作台（Python 写的，从 1.3.0 起只有这一个版本）。改了源代码（py\\wp 下面的 .py 文件）不用重开：工作台每半秒看一次，改了就自动载入，"
          "改出了错会在窗口最上面用红字写出是哪个文件、第几行，改好保存后红字自动消失；运行中出的问题记在窗口最下面的「问题」栏。"
@@ -82,6 +83,8 @@ class ProgramView(QtWidgets.QScrollArea):
         lay.addWidget(title)
         intro = _text(INTRO, sub=True)
         lay.addWidget(intro)
+
+        self._notify_card(lay)
 
         card, cl = _card("数据")
         self.data_dir = _text(str(store.data_dir()), "DataDirText", mono=True)
@@ -169,6 +172,58 @@ class ProgramView(QtWidgets.QScrollArea):
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
         self.refresh()
+
+    def _notify_card(self, lay):
+        """AI 做完事时：你不在工作台的话，要不要在 Windows 右下角弹通知（wp.ui.notify）。"""
+        k = self.k
+        card, cl = _card("AI 做完事时提醒我")
+        cl.addWidget(_text("工作台里的提醒一直都有：右上角的提示卡、左边栏的「🔔 N 个新结果」、栏目名后面的「●」。"
+                           "下面这个管的是你不在工作台时（切到了别的程序、或者最小化了），要不要在 Windows 右下角弹一条通知："
+                           "写明是哪个 AI、它最后说了什么，点通知直接打开它的会话。交给下级的那部分不单独通知，上级整件事做完才通知。", sub=True))
+        row = QtWidgets.QHBoxLayout()
+        row.setContentsMargins(0, 8, 0, 0)
+        row.addWidget(QtWidgets.QLabel("Windows 通知"))
+        box = QtWidgets.QComboBox()
+        box.setObjectName("SystemNotifyBox")
+        for mode, label in notify.SYSTEM_MODES:
+            box.addItem(label, mode)
+        box.setCurrentIndex(max(0, box.findData(notify.system_mode(k))))
+        row.addWidget(box)
+        test = QtWidgets.QPushButton("发一条试试")
+        test.setObjectName("SystemNotifyTest")
+        test.setToolTip("马上在 Windows 右下角弹一条试试，看看这台电脑上能不能收到")
+        row.addWidget(test)
+        row.addStretch(1)
+        cl.addLayout(row)
+        note = _text("", "SystemNotifyNote", sub=True)
+        cl.addWidget(note)
+        available = notify.system_available(k)
+
+        def show_state():
+            off = box.currentData() == "off"
+            test.setEnabled(available and not off)
+            if not available:
+                note.setText("这台电脑上现在用不了 Windows 通知（找不到系统托盘）。工作台里的提醒照常有。")
+            elif off:
+                note.setText("已关掉：你不在工作台时只有任务栏图标闪、标题写明是谁。")
+            else:
+                note.setText("第一次通知时，右下角通知区域里会多一个工作台的小图标（点它把工作台叫到前面），选“不通知”就收起来。")
+
+        def changed(_index):
+            notify.set_system_mode(k, box.currentData())
+            show_state()
+
+        def try_it():
+            if notify.system_test(k):
+                note.setText("已发出。要是没看到：看看 Windows 有没有开「专注助手 / 勿扰」，"
+                             "或者「设置 → 系统 → 通知」里有没有关掉 Python 的通知。")
+            else:
+                note.setText("没发出去：这台电脑上找不到系统托盘。")
+
+        box.currentIndexChanged.connect(changed)
+        test.clicked.connect(try_it)
+        show_state()
+        lay.addWidget(card)
 
     def refresh(self):
         k = self.k

@@ -18,6 +18,7 @@ ROLE_ID = QtCore.Qt.ItemDataRole.UserRole
 ROLE_KIND = QtCore.Qt.ItemDataRole.UserRole + 11       # "group"（大项目的分组标题，不能选）/ "agent"
 ROLE_TREE = QtCore.Qt.ItemDataRole.UserRole + 12       # (层数, 每一层是不是最后一个)：画树线用
 ROLE_HINT = QtCore.Qt.ItemDataRole.UserRole + 13       # 名字后面灰色的小字：总监 / 总管 / 📂 小项目 总管
+ROLE_NEW = QtCore.Qt.ItemDataRole.UserRole + 14        # 它做完了事、你还没看（wp.ui.notify）：名字前面画个蓝点
 TREE_INDENT = 16                                        # 每深一层缩进这么多
 
 
@@ -223,6 +224,12 @@ class _TreeDelegate(QtWidgets.QStyledItemDelegate):
                 painter.drawLine(x, rect.top(), x, mid if last else rect.bottom())
                 painter.drawLine(x, mid, base + depth * TREE_INDENT - 3, mid)
         x0 = base + depth * TREE_INDENT
+        if index.data(ROLE_NEW):            # 有新结果：名字前面一个蓝点
+            painter.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QtCore.Qt.PenStyle.NoPen)
+            painter.setBrush(QtGui.QColor(theme.ACCENT))
+            painter.drawEllipse(QtCore.QRectF(x0 + 1, mid - 3.5, 7, 7))
+            x0 += 13
         selected = bool(opt.state & QtWidgets.QStyle.StateFlag.State_Selected)
         painter.setPen(opt.palette.color(QtGui.QPalette.ColorRole.HighlightedText if selected else QtGui.QPalette.ColorRole.Text))
         painter.setFont(opt.font)
@@ -241,6 +248,19 @@ class _TreeDelegate(QtWidgets.QStyledItemDelegate):
             painter.drawText(QtCore.QRect(hx, rect.top(), max(0, rect.right() - hx), rect.height()),
                              QtCore.Qt.AlignmentFlag.AlignVCenter | QtCore.Qt.AlignmentFlag.AlignLeft, hint)
         painter.restore()
+
+
+def mark_new(box, ids):
+    """下拉框里这些主体（做完了事、你还没看的）名字前面画蓝点，别的去掉。"""
+    items = box.model()
+    if not hasattr(items, "item"):
+        return
+    for i in range(box.count()):
+        item = items.item(i)
+        if item is not None and item.data(ROLE_KIND) == "agent":
+            on = box.itemData(i) in ids
+            if bool(item.data(ROLE_NEW)) != on:
+                item.setData(on, ROLE_NEW)
 
 
 def _fill_tree(box, rows, current_id):
@@ -269,7 +289,7 @@ def _fill_tree(box, rows, current_id):
         width = ((20 if headers else 8) + depth * TREE_INDENT + fm.horizontalAdvance(text) +
                  (fm.horizontalAdvance(hint) + 12 if hint else 0) + 24)
         widest = max(widest, width)
-    box.view().setMinimumWidth(min(widest, 520))       # 展开的列表比框宽：名字和标注不被截断
+    box.view().setMinimumWidth(min(widest + 13, 520))  # 展开的列表比框宽：名字和标注（还有新结果的蓝点）不被截断
     index = box.findData(current_id or "") if current_id else -1
     box.setCurrentIndex(index if index >= 0 else first_agent)
     box.blockSignals(False)

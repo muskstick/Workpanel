@@ -181,7 +181,7 @@ def send(k, agent_id, text, from_name="", attachments=None):
 
 
 def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from_name=None, peer=False, attachments=None, effort="",
-                 steps=0, history="", since=None, compact=None, server=""):
+                 steps=0, history="", since=None, compact=None, server="", review_items=None):
     """
     在调用的线程里让它做完这一轮，返回结果文字（派活、定时任务、工作流、同事商量用）。
     from_agent：把任务交下来的上级（dict）；ctx：上级那一轮的 RunContext（交给下级时）；cancel：外面的停止开关（threading.Event）。
@@ -194,11 +194,18 @@ def run_and_wait(k, agent_id, text, from_agent=None, ctx=None, cancel=None, from
     （打回时是第一次派活的时刻；不给就是这一句），见 wp.agents.context。
     compact：上级给这件事定的压缩大小（tokens，0 = 快到上限才压缩；None = 不另外定），只对 Claude Code、Codex 起作用。
     server：上级指定这件事在哪台服务器上做（已经核对过是用户分配给它的）；它的服务器工具没写哪台时就用这一台。
+    review_items：转到后台做完、现在才交回来的那几件事（要验收的话，见 wp.agents.background）：放进这一轮的派活记录，
+    它就能在这一轮里验收、打回。
     """
     agent = model.find_agent(k, agent_id)
     if agent is None:
         raise ValueError("找不到这个主体（可能已经被删除了）。")
     live = _begin(k, agent, ctx, cancel)
+    if live.ctx.job.review:
+        for item in review_items or []:
+            if isinstance(item, dict) and item.get("boss") and item.get("sub"):
+                with live.ctx.job.lock:
+                    live.ctx.job.items.append(dict(item, awaiting=True))
     live.peer = bool(peer)
     live.effort = effort or ""
     live.steps = int(steps or 0)
@@ -223,7 +230,9 @@ def stops_boss(k, agent_id):
     live = st["running"].get(agent_id)
     if live is None or live.ctx.depth == 0:
         return False
-    return any(o is not live and o.ctx.depth < live.ctx.depth and o.ctx.root is live.ctx.root for o in list(st["running"].values()))
+    mine = run_context.top_root(live.ctx.root)     # 转到后台的下级（接头断开了）不算：停它只停它自己
+    return any(o is not live and o.ctx.depth < live.ctx.depth and run_context.top_root(o.ctx.root) is mine
+               for o in list(st["running"].values()))
 
 
 def steer(k, agent_id, text, interrupt=False):
@@ -817,6 +826,9 @@ def _steps_hint(k) -> str:
             f"活很大时可以用 max_steps 给那一件事多定一些（最多 {cap}），小事也可以定少一点；一般不用填。")
 
 
+SWITCH = "允许它把服务器分给直接下级"        # 「AI 明细 → 🌐 服务器」里那个开关的名字，提示里照原样写
+
+
 def _kid_servers(k, kid):
     """下级能用哪几台服务器、各能做到哪一步（用户在「AI 团队」里分配的）：上级派活时据此决定这件事交给谁、去哪台做。"""
     if not model.cfg(k).get("Servers"):
@@ -849,6 +861,11 @@ def team_note(k, agent, prefix=""):
                      "几件互不相干的事可以同时交出去；简单的事自己做就行。"
                      "派活时可以用 effort 按难易定对方要想多深：简单的用 low，要动脑的用 high，很难、错不起的才用 max；拿不准就不填。"
                      "要在服务器上做的事，用 server 写明去哪台：只能选那位下级能用的服务器（见上面），没有合适的就换一位下级，或者告诉用户去分配。"
+                     + (f"你还可以用 {prefix}assign_server 把任何一台服务器分给直接下级（只给够用的那一档：只读检查给“只能查看”）。"
+                        if "assign_server" in team else
+                        "你现在不能给下级分服务器。用户要是想让你来分，请他到「AI 团队 → AI 明细」里选中你，"
+                        f"在「🌐 服务器」那一段最下面勾上「{SWITCH}」（这和给你自己勾服务器是两回事），勾上后你就有 assign_server 了。"
+                        if c.get("Servers") else "")
                      + _steps_hint(k))
     if "send_back" in team:
         lines.append(f"下级做完会把汇报交回给你，你要认真检查：合格就用 {prefix}accept_report 验收通过；不合格就用 {prefix}send_back 打回，"
@@ -872,6 +889,11 @@ def team_note(k, agent, prefix=""):
         if team_util.parent(k, agent) is not None or tools_team.hierarchy_peers(k, agent) or tools_team.colleague_peers(k, agent):
             lines.append("交回汇报、或者回复找你商量的人时，要给对方看图片（渲染图、截图……），就在回复里用 ![说明](图片的完整路径) 写上"
                          "（图片要在你的工作目录里），工作台会把图一起交给对方。")
+    if "report_to_boss" in team:
+        boss = team_util.parent(k, agent)
+        lines.append(f"你可以用 {prefix}report_to_boss 主动向上级「{(boss or {}).get('Name', '')}」汇报，不用等它回复："
+                     "发现异常或可疑的情况、遇到要上级拿主意的事、或者用户让你向上级汇报时就报；一切正常不要报。"
+                     "在做上级交下来的事时不用它，结果写进你交回的汇报里。")
     if "create_subordinate" in team:
         lines.append(f"需要帮手而现有的下级不合适时，可以用 {prefix}create_subordinate 申请新建一个下级（用户会先确认；新下级一开始没有任何权限）。别为了小事就新建。")
     if "ask_peer" in team:

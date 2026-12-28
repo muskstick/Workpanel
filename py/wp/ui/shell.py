@@ -104,9 +104,11 @@ def build(k):
     k.bus.on("show-section", lambda sid: _go(k, sid), root)
     k.bus.on("chat-with", lambda agent_id: _chat_with(k, agent_id), root)
     k.bus.on("manage-servers", lambda: _settings(k, "servers"), root)
+    k.bus.on("open-settings", lambda tab=None: _settings(k, tab), root)
     k.bus.on("sections-changed", lambda: k.later(k.rebuild), root)
-    # AI 做完一件事：提醒你（不在工作台窗口时任务栏闪、标题写明谁做完了）
+    # AI 做完一件事：提醒你是谁、到哪里看（提示卡、左边栏「🔔」、栏目名后面的「●」；不在工作台窗口时任务栏闪、标题写明谁）
     k.bus.on("run-finished", lambda aid, top, how: importlib.import_module("wp.ui.notify").run_finished(k, aid, top, how), root)
+    k.bus.on("unseen-changed", lambda: _refresh_items(k), root)
     k.window.set_content(root)
     k.runtime["shell_root"] = root
     _drop_leftovers(k)
@@ -230,7 +232,9 @@ def _chat_with(k, agent_id):
             if model.kind_of(w) == "Chat" and not w.get("ProjectOnly"):      # 只能选某个项目的 AI 的那种不算
                 w["AgentId"] = agent_id
                 store.save(k)
+                k.bus.emit("chat-box-agent", w)     # 那个聊天方框已经做好了的话：马上换成它（见 chat.ChatView）
                 _go(k, s["Id"])
+                _refresh_items(k)
                 return
     dialogs.info(k, "找不到聊天方框", "还没有哪个栏目放了「AI 聊天」方框。请先在某个栏目里点「＋ 添加方框」加一个。")
 
@@ -264,6 +268,10 @@ def _sidebar(k, root):
     sub = QtWidgets.QLabel(f"我的 AI 工作台 · {version.VERSION}")
     lay.addWidget(sub)
     lay.addSpacing(12)
+    # AI 做完了事、你还没看的：「🔔 N 个新结果」，点开选一个直接打开它的会话（见 wp.ui.notify）
+    notify = importlib.import_module("wp.ui.notify")
+    lay.addWidget(notify.bell(k, side))
+    lay.addSpacing(4)
     row = QtWidgets.QHBoxLayout()
     row.addWidget(QtWidgets.QLabel("栏目"))
     row.addStretch(1)
@@ -280,7 +288,7 @@ def _sidebar(k, root):
     lst.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
     lst.setToolTip("右键可以重命名、调整顺序或删除；选中后按 Delete 键也能删除")
     for s in model.cfg(k)["Sections"]:
-        item = QtWidgets.QListWidgetItem(_item_text(s))
+        item = QtWidgets.QListWidgetItem(_item_text(s, k))
         item.setData(QtCore.Qt.ItemDataRole.UserRole, s["Id"])
         lst.addItem(item)
     lst.setMinimumHeight(60)
@@ -309,8 +317,15 @@ def _sidebar(k, root):
     return side
 
 
-def _item_text(section):
-    return f"{section.get('Icon') or '📁'}  {section.get('Name') or ''}"
+UNSEEN_DOT = "  ●"
+
+
+def _item_text(section, k=None):
+    """左边栏一行：图标、名字；这个栏目的聊天方框正显示着有新结果（做完了、你还没看）的 AI 时，后面带「●」。"""
+    text = f"{section.get('Icon') or '📁'}  {section.get('Name') or ''}"
+    if k is not None and importlib.import_module("wp.ui.notify").section_has_unseen(k, section):
+        text += UNSEEN_DOT
+    return text
 
 
 def _refresh_item(k, section):
@@ -322,8 +337,16 @@ def _refresh_item(k, section):
     for row in range(lst.count()):
         item = lst.item(row)
         if item.data(QtCore.Qt.ItemDataRole.UserRole) == section["Id"]:
-            item.setText(_item_text(section))
+            item.setText(_item_text(section, k))
             return
+
+
+def _refresh_items(k):
+    """有新结果的变了、聊天方框换了主体：左边栏每一行后面的「●」跟着变。"""
+    if _root(k) is None:
+        return
+    for s in model.cfg(k)["Sections"]:
+        _refresh_item(k, s)
 
 
 def _section_menu(k, lst, item, at):

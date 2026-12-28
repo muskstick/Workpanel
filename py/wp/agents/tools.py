@@ -289,6 +289,9 @@ def describe(k, name, args):
         "delegate_task": lambda: f"把任务交给「{s('agent')}」{_think(args)}：{clip(s('task'), 60)}",
         "create_subordinate": lambda: f"申请新建下级「{s('name')}」",
         "accept_report": lambda: f"验收通过「{s('agent')}」的汇报",
+        "report_to_boss": lambda: f"主动向上级汇报：{clip(s('report'), 60)}",
+        "assign_server": lambda: (f"收回「{s('agent')}」对服务器「{s('server')}」的权限" if s('access').strip().lower() in ("none", "revoke", "不能用", "收回")
+                                  else f"把服务器「{s('server')}」分给「{s('agent')}」（{s('access')}）"),
         "send_back": lambda: f"打回「{s('agent')}」的汇报{_think(args)}：{clip(s('problems'), 60)}",
         "ask_peer": lambda: f"找「{s('agent')}」商量：{clip(s('message'), 60)}",
         "list_files": lambda: f"列出文件夹 {tools_files.show(s('path'))}",
@@ -411,6 +414,8 @@ def _dispatch(k, a, name, args, ctx, parse_error=None):
         "delegate_task": tools_team.delegate,
         "create_subordinate": tools_team.create_subordinate,
         "accept_report": tools_team.accept_report,
+        "assign_server": tools_team.assign_server,
+        "report_to_boss": tools_team.report_to_boss,
         "send_back": tools_team.send_back,
         "ask_peer": tools_team.ask_peer,
         "list_files": lambda k_, a_, args_, ctx_: tools_files.list_files(k_, a_, args_),

@@ -13,6 +13,7 @@ FAKE_CLAUDE = b"MOCK-CLAUDE-BINARY\n" * 4096
 # marker -> (tool name, arguments)
 COMMANDS = [
     ("CMD-READ", "read_file", {"path": "hello.txt"}),
+    ("CMD-REPORTUP", "report_to_boss", {"report": "香港-7 发现可疑项 REPORT-SENTINEL"}),     # 下级主动向上级汇报（2026-12-28）
     ("CMD-ESCAPE", "read_file", {"path": "..\\outside.txt"}),
     ("CMD-SECRET", "read_file", {"path": ".env"}),
     ("CMD-WRITE2", "write_file", {"path": "denied.txt", "content": "must not be written"}),
@@ -689,6 +690,14 @@ def decide(body, is_claude, from_claude_code=False):
         if "CMD-TELL-EFFORT:" in text:       # CMD-TELL-EFFORT:<level>:<agent>:<task>
             level, who, task = text.split("CMD-TELL-EFFORT:", 1)[1].strip().split(":", 2)
             return ("tool", "delegate_task", {"agent": who, "task": task, "effort": level})
+        if "\u3010\u4f60\u4ea4\u7ed9\u300c" in text and "\u3010\u8bf7\u9a8c\u6536\u3011" in text:
+            # a result that came back from the background and asks to be reviewed (【你交给「X」的事…】 + 【请验收】): accept it
+            import re
+            who = re.search("\u3010\u4f60\u4ea4\u7ed9\u300c(.+?)\u300d", text).group(1)
+            return ("tool", "accept_report", {"agent": who})
+        if "CMD-BG:" in text:               # CMD-BG:<agent>:<task>  hand a task to a subordinate (background hand-off tests)
+            who, _, task = text.split("CMD-BG:", 1)[1].strip().partition(":")
+            return ("tool", "delegate_task", {"agent": who.strip(), "task": task.strip()})
         if "CMD-TELL-WRITER:" in text:
             task = text.split("CMD-TELL-WRITER:", 1)[1].strip()
             return ("tool", "delegate_task", {"agent": "写手", "task": task})
@@ -1085,6 +1094,12 @@ class Handler(BaseHTTPRequestHandler):
                 slow_reply = re.search(r"SLOW-REPLY-(\d+)", json.dumps((body.get("messages") or [])[-1:], ensure_ascii=False))
                 if slow_reply:
                     wait = int(slow_reply.group(1))
+                # BG-SLOW-<n>: a subordinate that takes n seconds over a plain answer (not the boss handing it on, and not
+                # the result coming back from the background, which repeats the task)
+                newest = json.dumps((body.get("messages") or [])[-1:], ensure_ascii=False)
+                bg_slow = re.search(r"BG-SLOW-(\d+)", newest)
+                if bg_slow and decision and decision[0] == "text" and "\u3010\u4f60\u4ea4\u7ed9\u300c" not in newest:
+                    wait = int(bg_slow.group(1))
         Handler.counter += 1
         call_id = "call_%d" % Handler.counter
         usage = {"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}

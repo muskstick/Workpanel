@@ -391,28 +391,105 @@ app.setPalette(_old_palette)
 # AI 做完一件事：你不在工作台窗口时，标题写明谁做完了（几个就写几个）；切回来恢复；交给下级的、你自己停下的不提醒
 notify_mod = importlib.import_module("wp.ui.notify")
 notify_mod.clear(k)
+notify_mod.seen_all(k)
 _title0 = k.window.windowTitle()
 k.bus.emit("run-finished", lead["Id"], False, "done")
 k.bus.emit("run-finished", lead["Id"], True, "stopped")
 pump()
 check(k.window.windowTitle() == _title0, "notify: a subordinate's part and a run you stopped do not ring")
+_sysn = []
+k.runtime["system_notify"] = lambda title, body, aid: _sysn.append((title, body, aid))
 k.window.isActiveWindow = lambda: False        # 当作你正在别的窗口里
 try:
     k.bus.emit("run-finished", lead["Id"], True, "done")
     pump()
     check(f"「{lead['Name']}」做完了" in k.window.windowTitle() and k.window.windowTitle().startswith("✓"),
           f"notify: away from the window, the title says who finished ({k.window.windowTitle()!r})")
-    k.bus.emit("run-finished", lead["Id"], True, "error")
+    _coder = next(a for a in cfg["Agents"] if a["Name"] == "编程助手")
+    _coder["Messages"].append(model.new_message("assistant", "## 结果\n**发现 2 个可疑进程**，详情如下", AiName="编程助手"))
+    k.bus.emit("run-finished", _coder["Id"], True, "error")
     pump()
-    check("2 件事有结果了" in k.window.windowTitle(), f"notify: several results are counted ({k.window.windowTitle()!r})")
+    check(k.window.windowTitle().startswith("⚠") and f"{lead['Name']}、编程助手 有新结果" in k.window.windowTitle(),
+          f"notify: several results: the title names each AI ({k.window.windowTitle()!r})")
+    _bell = find("UnseenBell", QtWidgets.QPushButton)
+    check(visible(_bell) and "2 个新结果" in _bell.text(), f"notify: the sidebar shows 「🔔 2 个新结果」 ({_bell.text() if _bell else None!r})")
+    _card = find("NoticeCard", QtWidgets.QFrame)
+    _head = find("NoticeHead", QtWidgets.QLabel, _card) if _card else None
+    _txt = find("NoticeText", QtWidgets.QLabel, _card) if _card else None
+    check(_head is not None and "「编程助手」出错停下了" in _head.text() and _txt is not None and _txt.text() == "发现 2 个可疑进程，详情如下",
+          f"notify: a card says who finished and what it said last ({_head.text() if _head else None!r} / {_txt.text() if _txt else None!r})")
+    check(_card is not None and find("NoticeMore", QtWidgets.QLabel, _card) is not None, "notify: the card says there are more results")
+    # Windows 右下角的通知（测试里换成记下来，不真的弹）
+    check(len(_sysn) == 2 and _sysn[0][0] == f"✓ 「{lead['Name']}」做完了" and _sysn[0][2] == lead["Id"]
+          and _sysn[1][0] == "⚠ 「编程助手」出错停下了" and _sysn[1][1].startswith("发现 2 个可疑进程") and "另外还有 1 个 AI" in _sysn[1][1],
+          f"notify: away from the window, a Windows notification says who and what it said ({_sysn})")
+    notify_mod.set_system_mode(k, "problems")
+    k.bus.emit("run-finished", lead["Id"], True, "done")
+    pump()
+    _n_done = len(_sysn)
+    k.bus.emit("run-finished", lead["Id"], True, "halted")
+    pump()
+    check(cfg["SystemNotify"] == "problems" and _n_done == 2 and len(_sysn) == 3 and "停下来等你决定" in _sysn[-1][0],
+          "notify: 「只在出错、停下来等我决定时通知」 skips a plain finish")
+    notify_mod.set_system_mode(k, "off")
+    k.bus.emit("run-finished", _coder["Id"], True, "error")
+    pump()
+    check(len(_sysn) == 3 and visible(_bell), "notify: 「不通知」 sends no Windows notification (the bell still counts it)")
+    notify_mod.set_system_mode(k, "all")
 finally:
     del k.window.isActiveWindow
 QtWidgets.QApplication.sendEvent(k.window, QtCore.QEvent(QtCore.QEvent.Type.WindowActivate))
 pump()
 check(k.window.windowTitle() == notify_mod.TITLE, "notify: coming back to the window puts the title back")
+check(lead["Id"] not in notify_mod.unseen(k) and _coder["Id"] in notify_mod.unseen(k),
+      "notify: coming back, the result you can see in the chat box counts as seen; the one you can't stays")
+check(visible(_bell) and "1 个新结果" in _bell.text(), f"notify: the bell counts what is left ({_bell.text()!r})")
+_pk = importlib.import_module("wp.ui.widgets.pickers")
+_dots = {box.itemData(i): bool(box.model().item(i).data(_pk.ROLE_NEW)) for i in range(box.count()) if box.itemData(i)}
+check(_dots.get(_coder["Id"]) and not _dots.get(lead["Id"]), f"notify: in the chat box's AI list the unseen one has a dot ({_dots})")
 k.bus.emit("run-finished", lead["Id"], True, "done")
 pump()
-check(k.window.windowTitle() == notify_mod.TITLE, "notify: while you are looking at the window, only a small hint shows (the title stays)")
+check(k.window.windowTitle() == notify_mod.TITLE and lead["Id"] not in notify_mod.unseen(k),
+      "notify: while you are looking at its chat, only a small hint shows (no title, nothing left unseen)")
+
+# 你在别的栏目时它做完了：那个栏目名后面带「●」，点提示卡的「查看」翻回去
+_home = cfg["Sections"][0]
+go("待办")
+k.bus.emit("run-finished", lead["Id"], True, "done")
+pump()
+_rows = {root_list.item(i).data(QtCore.Qt.ItemDataRole.UserRole): root_list.item(i).text()
+         for root_list in [find("SectionList", QtWidgets.QListWidget)] for i in range(root_list.count())}
+check(lead["Id"] in notify_mod.unseen(k) and _rows[_home["Id"]].endswith("●") and not any(t.endswith("●") for sid, t in _rows.items() if sid != _home["Id"]),
+      f"notify: from another section, the section whose chat shows it gets a ● ({_rows[_home['Id']]!r})")
+_card = find("NoticeCard", QtWidgets.QFrame)
+find("NoticeOpen", QtWidgets.QPushButton, _card).click()
+pump(0.4)
+check(visible(chat) and lead["Id"] not in notify_mod.unseen(k) and not find("SectionList", QtWidgets.QListWidget).item(0).text().endswith("●"),
+      "notify: 「查看」 on the card goes back to that section; the ● and the unseen mark go away")
+# 「🔔」里点一个：它没在哪个聊天方框里，就放进第一个聊天方框（已经做好的方框也马上换过去）
+_bell.click()
+pump()
+_menu = getattr(_bell, "menu_shown", None)
+_acts = [a for a in (_menu.actions() if _menu else []) if a.objectName() == "UnseenItem"]
+check(len(_acts) == 1 and "编程助手" in _acts[0].text() and "发现 2 个可疑进程" in _acts[0].text(),
+      f"notify: the bell lists each unseen result with what it said ({[a.text() for a in _acts]})")
+_menu.close()
+_acts[0].trigger()
+pump(0.4)
+check(chat.current is _coder and box.currentData() == _coder["Id"] and not notify_mod.unseen(k) and not _bell.isVisible(),
+      "notify: picking it opens its chat in the chat box that is already open; the bell goes away")
+k.bus.emit("chat-with", lead["Id"])
+pump(0.3)
+check(chat.current is lead, "「和它聊天」 switches a chat box that is already open")
+_sent = len(_sysn)
+k.bus.emit("run-finished", lead["Id"], True, "done")
+pump()
+check(len(_sysn) == _sent, "notify: no Windows notification while you are looking at the workbench")
+go("待办")
+notify_mod._clicked(k)              # 点了 Windows 通知：打开最后通知的那个 AI 的会话
+pump(0.3)
+check(visible(chat) and chat.current is lead, "notify: clicking the Windows notification opens that AI's chat")
+_coder["Messages"].pop()            # 下面数“编程助手”的会话有多少条：去掉这里加的那一条
 
 # 插话：不让它停下
 inp.setPlainText("顺便看看 b.txt")
@@ -880,6 +957,20 @@ k.runtime["open_folder"] = opened.append
 find("OpenDataBtn", QtWidgets.QPushButton, pv).click()
 find("OpenCodeBtn", QtWidgets.QPushButton, pv).click()
 check(opened == [str(work / "data"), str(code)], "settings: the two buttons open the data and code folders")
+_nb = find("SystemNotifyBox", QtWidgets.QComboBox, pv)
+_nt = find("SystemNotifyTest", QtWidgets.QPushButton, pv)
+check(_nb is not None and _nb.currentData() == "all" and _nt.isEnabled(), "settings: Windows notifications are on by default, with 「发一条试试」")
+_nb.setCurrentIndex(_nb.findData("off"))
+pump()
+check(cfg["SystemNotify"] == "off" and not _nt.isEnabled() and "已关掉" in find("SystemNotifyNote", QtWidgets.QLabel, pv).text(),
+      "settings: choosing 「不通知」 is saved and greys out the test button")
+_nb.setCurrentIndex(_nb.findData("all"))
+pump()
+_sysn.clear()
+_nt.click()
+pump()
+check(cfg["SystemNotify"] == "all" and len(_sysn) == 1 and "通知试一下" in _sysn[0][0] and "已发出" in find("SystemNotifyNote", QtWidgets.QLabel, pv).text(),
+      "settings: 「发一条试试」 sends one")
 k.report(head="测试用的问题")
 pump(2.2)
 check("测试用的问题" in find("ProblemsText", QtWidgets.QLabel, pv).text(), "settings: recent problems are listed")
@@ -891,6 +982,10 @@ check(find("ProgramView") is not None and find("ProgramTabBtn", QtWidgets.QPushB
 k.bus.emit("manage-servers")
 pump(0.3)
 check(ui["settings_tab"] == "servers", "settings: “manage-servers” opens the servers tab")
+k.bus.emit("open-settings", "program")      # 左边栏「🔔」菜单里的「Windows 通知：…（点这里改）」
+pump(0.3)
+check(ui["settings_tab"] == "program" and find("SystemNotifyBox", QtWidgets.QComboBox) is not None,
+      "settings: 「open-settings」 opens the 程序 tab with the notification switch")
 
 # ═════════════════════════ 改了代码马上生效（这几个方框） ═════════════════════════
 

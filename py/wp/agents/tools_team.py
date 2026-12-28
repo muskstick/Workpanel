@@ -3,10 +3,11 @@
 再加上 C# 版没有的：找用户允许它找的同事商量（ask_peer）。
 这几样不碰用户的文件，所以 Claude Code 驱动的主体也通过工作台自带的通道拿到它们。
 """
+import importlib
 import os
 import re
 
-from wp.agents import team_util, tools_files
+from wp.agents import background, team_util, tools_files
 from wp.core import model, store
 
 MAX_DEPTH = 4
@@ -72,6 +73,17 @@ def team_tools(k, a):
                             _p("compact_at", "string", COMPACT_HELP, False),
                             _p("images", "array", IMAGES_HELP, False),
                             _p("server", "string", SERVER_HELP, False)))
+    # 用户允许它分服务器（AI 明细里的开关）：可以把任何一台服务器（包括以后新加的）分给直接下级
+    if a.get("CanAssignServers") and team_util.children(k, a) and model.cfg(k).get("Servers"):
+        all_names = "、".join(f"「{s.get('Name')}」" for s in model.cfg(k)["Servers"] if s.get("Name"))
+        tools.append(define("assign_server",
+                            "把一台服务器分给一位直接下级，或者改 / 收回你以前分给它的。现在有的服务器：" + all_names + "。"
+                            "最高到“可以改文件、运行命令”（每次改动都要用户确认）；不能给“完全放开”（只有用户能开）；用户亲自给它设的你改不了。"
+                            "只给够用的那一档：只读的检查就给“只能查看”。",
+                            _p("agent", "string", "直接下级的名称", True),
+                            _p("server", "string", "服务器的名称", True),
+                            _p("access", "string", "给到哪一档：none = 收回；read = 只能查看；edit = 可以改文件；run = 可以改文件、运行命令"
+                                                   "（改文件、运行命令每次都要用户确认）", True)))
     # 上级验收（用户在「团队设置」里打开的）：能派活的上级，还要能验收、打回下级的汇报
     if c.get("RequireReview") and any(t["name"] == "delegate_task" for t in tools):
         tools.append(define("accept_report", "验收通过一位直接下级的汇报：你检查过了，它做的这件事合格。",
@@ -97,6 +109,14 @@ def team_tools(k, a):
                             _p("agent", "string", "对方的名称", True),
                             _p("message", "string", "要对它说的话：想问什么、请它看什么、背景是什么", True),
                             _p("images", "array", IMAGES_HELP, False)))
+    # 有上级的主体：随时可以主动向上级汇报（不等回复；上级忙就排队，见 wp.agents.reports）
+    boss = team_util.parent(k, a)
+    if boss is not None:
+        tools.append(define("report_to_boss",
+                            f"主动向你的上级「{boss.get('Name', '')}」汇报，交了就接着做你的事，不用等它回复（它正忙就排队，忙完马上看）。"
+                            "在这些时候用：发现异常或可疑的情况、出了你处理不了或者要上级拿主意的事、用户让你向上级汇报。"
+                            "一切正常、没有新情况就不要报。正在做上级交下来的事时不用这个：结果写进你交回的汇报里。",
+                            _p("report", "string", "汇报的内容：发现了什么、证据、你已经做了什么、建议上级做什么。写完整，上级看不到你的会话", True)))
     if a.get("CanCreateSubordinates"):
         tools.append(define("create_subordinate",
                             "申请新建一个你的直接下级，用来分担任务。用户会先看到并决定是否同意。"
@@ -320,6 +340,54 @@ def _context_choices(k, target, args, item=None):
     return mode, value, {"history": mode if mode != "all" else "", "compact": raw_compact if value is not None else ""}, "；".join(notes)
 
 
+ACCESS_WORDS = {"none": 0, "revoke": 0, "不能用": 0, "收回": 0, "read": 1, "view": 1, "readonly": 1, "只能查看": 1, "查看": 1,
+                "edit": 2, "write": 2, "可以改文件": 2, "改文件": 2, "run": 3, "editandrun": 3, "可以改文件、运行命令": 3, "运行命令": 3}
+ACCESS_NAMES = ["None", "ReadOnly", "Edit", "EditAndRun"]
+
+
+def assign_server(k, a, args, ctx):
+    """上级把服务器分给直接下级（用户在「AI 明细」里允许了才有这个工具）：任何一台都行，包括以后新加的；不能给“完全放开”。"""
+    from wp.agents import server_tools
+    if not a.get("CanAssignServers"):
+        return tools_files.fail("用户没有允许你分配服务器。", "未授权")
+    target = team_util.by_name(k, _s(args, "agent"))
+    if target is None or target.get("ParentId") != a.get("Id"):
+        return _not_child(k, a, _s(args, "agent"))
+    wanted = (_s(args, "server") or "").strip()
+    servers = model.cfg(k).get("Servers") or []
+    server = next((s for s in servers if (s.get("Name") or "").strip().lower() == wanted.lower()), None)
+    if server is None:
+        all_names = "、".join(f"「{s.get('Name')}」" for s in servers if s.get("Name")) or "一台都没有"
+        return tools_files.fail(f"没有名叫「{wanted}」的服务器。现在有的服务器：{all_names}。", "没有这台服务器")
+    level = ACCESS_WORDS.get((_s(args, "access") or "").strip().lower().replace(" ", ""))
+    if level is None:
+        return tools_files.fail("access 只能是 none（收回）、read（只能查看）、edit（可以改文件）、run（可以改文件、运行命令）。", "档位写得不对")
+    name, sname = target.get("Name", ""), server.get("Name", "")
+    g = server_tools._grant(target, server)
+    users = g is not None and not g.get("By")
+    if users:
+        return tools_files.fail(f"「{name}」对服务器「{sname}」的权限是用户亲自设的（{server_tools.access_text(k, target, server)}），你改不了；"
+                                "要改请告诉用户。", "用户设的，不能改")
+
+    def apply():
+        rest = [x for x in target.get("Servers") or [] if not (isinstance(x, dict) and x.get("ServerId") == server.get("Id"))]
+        if level > 0:
+            rest.append({"ServerId": server["Id"], "Access": ACCESS_NAMES[level], "By": a["Id"], "Since": model.now_text()})
+        target["Servers"] = rest
+        what = (f"收回了服务器「{sname}」" if level == 0 else f"把服务器「{sname}」分给了它：{server_tools.access_name_text(level)}")
+        target.setdefault("Messages", []).append(model.new_message(
+            "tool", f"🔧 上级「{a.get('Name', '')}」{what}", AiName=name))
+        store.audit(k, target, f"上级「{a.get('Name', '')}」{what}", "已生效")
+        store.save(k)
+        k.bus.emit("messages-changed", target.get("Id"))
+        k.bus.emit("agents-changed")
+    importlib.import_module("wp.agents.tools").on_ui(k, apply)       # 在界面线程上改，免得和界面、存盘同时改
+    if level == 0:
+        return tools_files.ok(f"已收回「{name}」对服务器「{sname}」的权限。", "已收回")
+    return tools_files.ok(f"已把服务器「{sname}」分给「{name}」：{server_tools.access_name_text(level)}。"
+                          f"派活时用 server 写明「{sname}」就行。它在服务器上改文件、运行命令仍然每次要用户确认。", "已分配")
+
+
 SERVER_HELP = ("这件事要在哪台服务器上做（服务器的名称）：只能选这位下级能用的服务器——每位下级能用哪几台、能做到哪一步，"
                "见“你的直接下级”那一段。不涉及服务器就不填。")
 
@@ -341,8 +409,11 @@ def _server_choice(k, target, wanted):
     if server is None:
         return None, (f"没有名叫「{wanted}」的服务器。「{name}」能用的服务器：{can}。")
     if server_tools.access_of(k, target, server) <= 0:
-        return None, (f"用户没有把服务器「{server.get('Name')}」分配给「{name}」，这件事不能交给它在那台上做。它能用的服务器：{can}。"
-                      "可以换一位能用这台服务器的下级，或者告诉用户到「AI 团队 → AI 明细」里给它开。")
+        boss = model.find_agent(k, target.get("ParentId"))
+        hint = ("你可以先用 assign_server 把这台分给它，再交给它。" if boss is not None and boss.get("CanAssignServers") else
+                "可以换一位能用这台服务器的下级；或者请用户到「AI 团队 → AI 明细」里给它开这台，"
+                "或者选中你、在「🌐 服务器」那一段最下面勾上「允许它把服务器分给直接下级」，之后你就能自己分。")
+        return None, (f"「{name}」现在不能用服务器「{server.get('Name')}」，这件事不能交给它在那台上做。它能用的服务器：{can}。" + hint)
     return server.get("Name") or wanted, None
 
 
@@ -355,6 +426,8 @@ def delegate(k, a, args, ctx):
         return tools_files.fail("任务已经转了太多层，请自己完成或把结果报给上级。", "层级过深")
     name = target.get("Name", "")
     if model.is_busy(k, target.get("Id")):
+        if background.boss_of(k, target.get("Id")) is not None:
+            return tools_files.fail(f"「{name}」还在后台做你之前交给它的事，做完结果会自动交给你。新的事请换一位下级，或者等它交回。", "它在后台忙")
         return tools_files.fail(f"「{name}」正在处理别的任务，请稍后再交给它，或换一位下级。", "对方正忙")
     review = ctx.job.review
     last = ctx.job.last(a.get("Id"), target.get("Id"))
@@ -379,23 +452,41 @@ def delegate(k, a, args, ctx):
         return tools_files.fail(error + "任务没有交出去。", "这台服务器它用不了")
     task = (f"【这件事在服务器「{server}」上做】\n" if server else "") + (_s(args, "task") or "")
     since = model.now_text()            # 这件事从这一刻算起（打回时“这件事前面的来回”从这里开始）
+
+    def record():
+        item = {"boss": a["Id"], "sub": target["Id"], "task": task, "send_backs": 0, "awaiting": True,
+                "server": server,       # 打回重做时还在这台服务器上做
+                "effort": want,         # 打回重做时不另外定，就还用这一档
+                "steps": asked, "since": since}
+        item.update(keep)               # 带多少以前的内容、什么时候压缩：打回时不另外定就照这次的
+        return item
+
+    def later(reply, error):            # 转到后台的这件事做完了：结果排到上级那里（见 wp.agents.background）
+        _hand_back(k, a, target, task, background.outcome_text(reply, error), said,
+                   record() if error is None and model.cfg(k).get("RequireReview") else None)
     try:
-        reply = runner.run_and_wait(k, target["Id"], task, from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
-                                    history=history, since=since, compact=compact, server=server)
+        reply = background.run(k, a, target, task, ctx, later, from_agent=a, attachments=atts, effort=level, steps=steps,
+                               history=history, since=since, compact=compact, server=server)
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             raise
         return tools_files.fail(f"「{name}」没能完成：{e}", "对方出错了")
+    if reply is background.DETACHED:
+        return tools_files.ok(background.MOVED_TEXT.format(name=name), f"「{name}」转到后台接着做")
     text = (reply if (reply or "").strip() else "（对方没有给出文字结果）") + (f"\n\n（工作台说明：{said}。）" if said else "")
     if not review:
         return _with_report_images(k, target, tools_files.ok(text, f"「{name}」已完成{_sent_note(atts)}"), reply)
-    item = ctx.job.add(a["Id"], target["Id"], task)
-    item["server"] = server         # 打回重做时还在这台服务器上做
-    item["effort"] = want           # 打回重做时不另外定，就还用这一档
-    item["steps"] = asked
-    item.update(keep)               # 带多少以前的内容、什么时候压缩：打回时不另外定就照这次的
-    item["since"] = since
+    item = record()
+    with ctx.job.lock:
+        ctx.job.items.append(item)
     return _with_report_images(k, target, tools_files.ok(text + review_footer(k, item), f"「{name}」已汇报，等你验收"), reply)
+
+
+def _hand_back(k, boss, sub, task, text, said, item):
+    """（后台的线程里）转到后台的事做完了：把结果排到上级那里，上级闲着马上开一轮看，正忙就等它忙完（wp.agents.reports）。"""
+    from wp.agents import reports
+    footer = (f"\n\n（工作台说明：{said}。）" if said else "") + (review_footer(k, item) if item else "")
+    importlib.import_module("wp.agents.tools").on_ui(k, lambda: reports.add_result(k, sub, boss, task, text, item, footer))
 
 
 def _reviewable(k, a, args, ctx):
@@ -466,9 +557,13 @@ def send_back(k, a, args, ctx):
     item["effort"] = want
     item["steps"] = asked
     item.update(keep)
+
+    def later(reply, error):            # 转到后台改完了：结果排到上级那里，到时在新的一轮里验收（见 wp.agents.background）
+        again_item = dict(item, send_backs=n, awaiting=True)
+        _hand_back(k, a, target, text, background.outcome_text(reply, error), said, again_item)
     try:
-        reply = runner.run_and_wait(k, target["Id"], text, from_agent=a, ctx=ctx, attachments=atts, effort=level, steps=steps,
-                                    history=history, since=item.get("since"), compact=compact, server=item.get("server") or "")
+        reply = background.run(k, a, target, text, ctx, later, from_agent=a, attachments=atts, effort=level, steps=steps,
+                               history=history, since=item.get("since"), compact=compact, server=item.get("server") or "")
     except Exception as e:
         if run_context.is_stop(e) or ctx.cancel.is_set():
             item["awaiting"] = True     # 改到一半被打断了：上一次的汇报照旧等着验收，不能就这么算了
@@ -476,6 +571,9 @@ def send_back(k, a, args, ctx):
         item["send_backs"] = n
         item["awaiting"] = True         # 上一次的汇报还在：可以再打回，也可以验收
         return tools_files.fail(f"「{name}」没能改完：{e}", "对方出错了")
+    if reply is background.DETACHED:
+        item["send_backs"] = n          # 这一轮里不再等它；改完的结果到时连同验收一起交回
+        return tools_files.ok(background.MOVED_TEXT.format(name=name), f"「{name}」转到后台接着改")
     item["send_backs"] = n
     item["awaiting"] = True
     return _with_report_images(k, target, tools_files.ok((reply if (reply or "").strip() else "（对方没有给出文字结果）")
@@ -571,6 +669,33 @@ def ask_peer(k, a, args, ctx):
         return tools_files.fail(f"「{name}」没能回复：{e}", "对方出错了")
     return _with_report_images(k, target, tools_files.ok(reply if (reply or "").strip() else "（对方没有给出文字回复）",
                                                          f"「{name}」回复了{_sent_note(atts)}"), reply)
+
+
+# ───────────────────────── 主动向上级汇报 ─────────────────────────
+
+def report_to_boss(k, a, args, ctx):
+    """下级主动把一份汇报交给直接上级：不等回复；上级正忙就排队（存在上级身上，工作台关了也不丢）。"""
+    reports = importlib.import_module("wp.agents.reports")
+    boss = team_util.parent(k, a)
+    if boss is None:
+        return tools_files.fail("你没有上级，有事直接在回复里告诉用户。", "没有上级")
+    text = (_s(args, "report") or "").strip()
+    if not text:
+        return tools_files.fail("需要 report（汇报的内容）。", "参数不完整")
+    if len(text) > reports.MAX_TEXT:
+        return tools_files.fail(f"汇报太长了（{len(text)} 字），请精简到 {reports.MAX_TEXT} 字以内：写结论、关键证据和建议。", "太长")
+    name = boss.get("Name", "")
+    waiting = getattr(ctx, "from_agent", None)
+    if waiting is not None and waiting.get("Id") == boss.get("Id"):
+        return tools_files.fail(f"你正在做「{name}」交下来的事，它在等你交回结果：要汇报的写进你最后的回复里，就是交回给它的汇报。",
+                                "上级在等你交回")
+    if len([r for r in reports.pending(boss) if r.get("Kind") != "result"]) >= reports.MAX_PENDING:
+        return tools_files.fail(f"「{name}」那边已经积了 {reports.MAX_PENDING} 份没看的汇报，先不收新的了。真的紧急，请在你的回复里写清楚告诉用户。",
+                                "上级那边积压太多")
+    count, busy = importlib.import_module("wp.agents.tools").on_ui(k, lambda: reports.add(k, a, boss, text))
+    if busy:
+        return tools_files.ok(f"已交给「{name}」。它正在忙，排在第 {count} 份，忙完马上看。你接着做你的事就行。", "已交出，排队中")
+    return tools_files.ok(f"已交给「{name}」，它现在就看。你接着做你的事就行，不用等它回复。", "已交出")
 
 
 # ───────────────────────── 新建下级 ─────────────────────────

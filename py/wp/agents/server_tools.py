@@ -132,9 +132,27 @@ def _grant(agent, server):
 
 
 def access_of(k, agent, server) -> int:
-    """0 不能用、1 只能查看、2 可以改文件、3 可以改文件和运行命令。"""
+    """0 不能用、1 只能查看、2 可以改文件、3 可以改文件和运行命令。
+    上级 AI 分的（grant 里有 By）跟着那位上级走：它不在了、不再是直接上级、用户关了它“分服务器”的开关，就不算数。"""
     g = _grant(agent, server)
-    return types.access_level(g.get("Access")) if g else NONE
+    if not g:
+        return NONE
+    level = types.access_level(g.get("Access"))
+    by = g.get("By")
+    if not by:
+        return level                    # 用户亲自设的
+    giver = model.find_agent(k, by) if k is not None else None
+    if giver is None or (agent.get("ParentId") or "") != giver.get("Id") or not giver.get("CanAssignServers"):
+        return NONE
+    return level
+
+
+def given_by(k, agent, server):
+    """这台服务器是哪位上级 AI 分给它的（还算数的话）；用户亲自设的、或者已经失效了，返回 None。"""
+    g = _grant(agent, server)
+    if not g or not g.get("By") or access_of(k, agent, server) <= NONE:
+        return None
+    return model.find_agent(k, g.get("By"))
 
 
 def granted(k, agent):
@@ -145,7 +163,8 @@ def granted(k, agent):
 def unconfirmed(k, agent, server) -> bool:
     """用户对这台服务器“完全放开”了：改文件、运行命令都直接执行，不弹确认框。只在“可以改文件、运行命令”这一档上才算数。"""
     g = _grant(agent, server)
-    return bool(g) and types.access_level(g.get("Access")) == EDIT_AND_RUN and bool(g.get("NoConfirm"))
+    # “完全放开”只能是用户亲自开的：上级 AI 分的永远不算
+    return bool(g) and not g.get("By") and types.access_level(g.get("Access")) == EDIT_AND_RUN and bool(g.get("NoConfirm"))
 
 
 def access_name_text(level) -> str:

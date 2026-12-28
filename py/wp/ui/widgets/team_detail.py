@@ -163,6 +163,10 @@ class DetailView(QtWidgets.QWidget):
         lay.addWidget(self.server_list)
         self.server_summary = ui.note("", "ServerGrantSummary")
         lay.addWidget(self.server_summary)
+        # 上面勾的是“它自己能用哪几台”；要让它给下级分服务器，是下面这个开关（两件事分开管）
+        holder, self.assign_servers_box = ui.check(
+            "允许它把服务器分给直接下级（不用每次问我，以后新加的服务器也算；最高到“改文件、运行命令”，改动照样每次问我；不能给“完全放开”；我设的它改不了）", "AssignServersBox")
+        lay.addWidget(holder)
 
         # 3. 会话查看
         lay.addWidget(ui.line())
@@ -236,6 +240,7 @@ class DetailView(QtWidgets.QWidget):
         self.project_box.currentIndexChanged.connect(self._project_changed)
         self.parent_box.currentIndexChanged.connect(self._parent_changed)
         self.create_sub_box.toggled.connect(self._create_sub_changed)
+        self.assign_servers_box.toggled.connect(self._assign_servers_changed)
         self.code_box.currentIndexChanged.connect(self._code_changed)
         self.dir_box.textEdited.connect(self._dir_edited)
         self.dir_box.editingFinished.connect(self._dir_finished)
@@ -457,6 +462,15 @@ class DetailView(QtWidgets.QWidget):
             return
         a["CanCreateSubordinates"] = on
         store.audit(self.k, a, f"用户{'允许' if on else '取消允许'}它申请新建下级", "已生效")
+        self.changed(a, whole=True)
+
+    def _assign_servers_changed(self, on):
+        a = self.shown
+        if self.loading or a is None or bool(a.get("CanAssignServers")) == on:
+            return
+        a["CanAssignServers"] = on
+        store.audit(self.k, a, f"用户{'允许' if on else '取消允许'}它把服务器分给直接下级" +
+                    ("" if on else "（它以前分出去的跟着失效）"), "已生效")
         self.changed(a, whole=True)
 
     # ───────────────────────── 文件、命令、完全放开 ─────────────────────────

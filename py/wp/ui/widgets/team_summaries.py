@@ -58,6 +58,9 @@ def team_summary(k, a) -> str:
         parts.append(f"它可以把任务交给直接下级：{'、'.join('「' + (x.get('Name') or '') + '」' for x in kids)}，下级还能再往下交，最多 {access.max_depth()} 层。")
     if a.get("CanCreateSubordinates"):
         parts.append("它可以申请新建自己的下级，每次都会先问你；新下级一开始没有任何权限，要由你来开。")
+    if a.get("CanAssignServers"):
+        parts.append("它可以把任何一台服务器（包括以后新加的）分给直接下级，不用每次问你：最高到“改文件、运行命令”（改动照样每次问你），"
+                     "不能给“完全放开”，你亲自设的它改不了；关掉这个开关，它分出去的就全部失效。" + ("" if kids else "（它现在还没有下级。）"))
     if access.is_external(k, a) and (kids or a.get("CanCreateSubordinates")):
         parts.append(f"⚠ 它由外部智能体「{(ai or {}).get('Name')}」驱动，这类 AI 目前还用不了派活和新建下级。")
     return " ".join(parts)

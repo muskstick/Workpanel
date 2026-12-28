@@ -2,7 +2,7 @@
 自测：撤回还没交给 AI 的话（2026-12-06 加的）。不开窗口，AI 用 tools\\mock_server.py 假扮，只用 18885 端口。
 
 · 它在干活时插的话，还在排队（“⏳ 插话”）：能撤回，模型从头到尾看不到这句话；
-· 上级在等下级交回结果时插的话（排队最久的情况）：能撤回；
+· 上级在等下级交回结果时插的话：2026-12-28 起不再排到下级做完（下级转到后台，见 test_background），马上交给它，撤回不了；
 · 开启这一轮的那句话，它还什么都没回：能撤回——这一轮停下，以后的轮次里也没有这句话；
 · 已经交给它了、已经处理完了、Claude Code 这类外部智能体已经拿到了：撤回不了，说清楚为什么；
 · 会话框：右键自己的话有“撤回”，撤回后那句话变灰写着“已撤回”，原话放回输入框。
@@ -32,7 +32,7 @@ from PySide6 import QtWidgets  # noqa: E402
 
 app = QtWidgets.QApplication([])
 from wp import kernel  # noqa: E402
-from wp.agents import runner  # noqa: E402
+from wp.agents import background, reports, runner  # noqa: E402
 from wp.core import model, secret, store  # noqa: E402
 
 failed = 0
@@ -96,9 +96,17 @@ try:
     everyone = [boss, writer]
 
     def idle(timeout=60):
+        """都停下来了：没人在做、后台没有、也没有排着等交回上级的结果（连续一小会儿都这样）。"""
         end = time.time() + timeout
-        while time.time() < end and any(model.is_busy(k, a["Id"]) for a in everyone):
+        quiet = None
+        while time.time() < end:
             pump(0.05)
+            if any(model.is_busy(k, a["Id"]) for a in everyone) or background.jobs(k) or any(a.get(reports.KEY) for a in everyone):
+                quiet = None
+            elif quiet is None:
+                quiet = time.time()
+            elif time.time() - quiet > 0.6:
+                break
         pump(0.2)
 
     def bubble_of(agent, text):
@@ -122,19 +130,25 @@ try:
     ok, why = runner.can_withdraw(k, boss["Id"], msg)
     check(not ok and why, f"once the run is over there is nothing to withdraw ({why})")
 
-    # ───────── 2. 上级在等下级：插话排队最久，照样能撤回 ─────────
+    # ───────── 2. 上级在等下级：插话不再排到下级做完（下级转到后台），马上交给它，也就撤回不了 ─────────
     runner.send(k, boss["Id"], "CMD-TELL-WRITER:SLOW-REPLY-4 写一句诗")
     end = time.time() + 10
     while time.time() < end and not model.is_busy(k, writer["Id"]):
         pump(0.05)
     pump(0.5)
-    runner.steer(k, boss["Id"], "WITHDRAW-TWO 等下级时插的话")
-    msg2 = bubble_of(boss, "WITHDRAW-TWO 等下级时插的话")
-    ok, why = runner.withdraw(k, boss["Id"], msg2)
-    check(ok, f"while the boss waits on a subordinate, its queued interjection can be withdrawn ({why})")
+    runner.steer(k, boss["Id"], "WAITING-TWO 等下级时插的话")
+    msg2 = bubble_of(boss, "WAITING-TWO 等下级时插的话")
+    end = time.time() + 5
+    while time.time() < end and "WAITING-TWO" not in requests():
+        pump(0.05)
+    check("WAITING-TWO" in requests() and model.is_busy(k, writer["Id"]),
+          "while the boss waits on a subordinate, an interjection reaches it right away (the subordinate goes on in the background)")
+    ok, why = runner.can_withdraw(k, boss["Id"], msg2)
+    check(not ok, f"…so it can no longer be withdrawn ({why})")
     idle()
-    check("WITHDRAW-TWO" not in requests() and any("写一句诗" in (m.get("Content") or "") for m in writer["Messages"]),
-          "the delegation still finished; the withdrawn words never reached any model")
+    check(any("写一句诗" in (m.get("Content") or "") for m in writer["Messages"])
+          and any(m.get("Role") == "user" and "【你交给「写手」" in (m.get("Content") or "") for m in boss["Messages"]),
+          "the delegation still finished and its result came back to the boss by itself")
 
     # ───────── 3. 交出去以后撤回不了 ─────────
     runner.send(k, boss["Id"], "SLOW-REPLY-3 再慢慢说")
@@ -227,7 +241,8 @@ try:
     store.save(k)
     saved = json.loads(store.config_path().read_text(encoding="utf-8-sig"))
     sb = next(a for a in saved["Agents"] if a["Id"] == boss["Id"])
-    check(sum(1 for m in sb["Messages"] if m.get("Withdrawn")) == 4, "withdrawn messages are saved as withdrawn")
+    # 第 1、4、5 段各撤回一句（第 2 段等下级时的插话现在马上交给它，撤回不了）
+    check(sum(1 for m in sb["Messages"] if m.get("Withdrawn")) == 3, "withdrawn messages are saved as withdrawn")
     print("errors:", [(e.get("where"), e.get("head")) for e in k.errors])
     check(not k.errors, "no errors were reported")
 finally:

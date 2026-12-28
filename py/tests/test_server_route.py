@@ -113,7 +113,7 @@ check("server" in defs["delegate_task"]["parameters"]["properties"], "delegate_t
 
 ctx = run_context.RunContext(k)
 out = tools.execute_full(k, boss, "delegate_task", {"agent": "运维", "task": "看看站点", "server": "C1"}, ctx)
-check(out["is_error"] and "没有把服务器「C1」分配给「运维」" in out["text"] and "「越-2」" in out["text"] and not ops.get("Messages"),
+check(out["is_error"] and "「运维」现在不能用服务器「C1」" in out["text"] and "「越-2」" in out["text"] and not ops.get("Messages"),
       "a server the subordinate has no access to: not delegated, it says which ones it can use")
 out = tools.execute_full(k, boss, "delegate_task", {"agent": "写手", "task": "看看站点", "server": "越-2"}, ctx)
 check(out["is_error"] and "一台都没有" in out["text"], "a subordinate with no servers at all: not delegated")

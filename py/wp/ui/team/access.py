@@ -242,6 +242,13 @@ def access_of(a, server) -> int:
     if isinstance(got, int):
         return got
     g = _grant(a, server)
+    if g and g.get("By"):
+        # 上级 AI 分的：跟着那位上级走（见 wp.agents.server_tools.access_of）
+        try:
+            from wp import kernel
+            return int(importlib.import_module(SERVERS).access_of(kernel.current(), a, server))
+        except Exception:
+            return 0
     return level_index(g.get("Access"), SERVER_LEVELS) if g else 0
 
 

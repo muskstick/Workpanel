@@ -11,6 +11,15 @@ from wp.ui.team import access, ui
 from wp.ui.widgets import team_summaries as summaries
 
 
+
+def _giver(k, a, server):
+    """这台服务器的权限是哪位上级 AI 分给它的（还算数的话）；用户亲自设的返回 None。"""
+    try:
+        from wp.agents import server_tools
+        return server_tools.given_by(k, a, server)
+    except Exception:
+        return None
+
 def _clear(holder):
     lay = holder.layout()
     while lay.count():
@@ -180,8 +189,9 @@ def _refresh(view, k):
         _empty(view.server_list, "（还没有添加服务器）")
     for row, server in enumerate(servers):
         summary = f"{server.get('User') or ''}@{server.get('Host') or ''}" + ("" if int(server.get("Port") or 22) == 22 else f":{server.get('Port')}")
-        name = QtWidgets.QLabel(server.get("Name") or "")
-        name.setToolTip(summary)
+        giver = _giver(k, a, server)
+        name = QtWidgets.QLabel((server.get("Name") or "") + (f"　（上级「{giver.get('Name')}」分的）" if giver is not None else ""))
+        name.setToolTip(summary + (f"\n这一档是上级「{giver.get('Name')}」分给它的；你在这里改了，就变成你亲自设的。" if giver is not None else ""))
         box = ui.combo("SrvGrant" + str(row), summary)
         box.setAccessibleName(server.get("Name") or "")
         box.addItems(summaries.SERVER_CHOICES)
@@ -192,6 +202,9 @@ def _refresh(view, k):
 
     view.panel_box.setChecked(bool(a.get("PanelAccess")))
     view.create_sub_box.setChecked(bool(a.get("CanCreateSubordinates")))
+    box = getattr(view, "assign_servers_box", None)        # 代码刚重新载入、方框还是旧的时没有这一栏
+    if box is not None:
+        box.setChecked(bool(a.get("CanAssignServers")))
     refresh_summaries(view)
 
 

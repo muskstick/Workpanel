@@ -12,6 +12,7 @@ import sys
 # (模块, 启动时调用的函数, 关闭时调用的函数)
 SERVICES = [
     ("wp.agents.scheduler", "start", "stop"),
+    ("wp.agents.reports", "start", None),        # 下级主动交给上级、上次还没交出去的汇报：打开后补交
     ("wp.agents.runner", None, "shutdown"),     # 停下还在跑的对话；没送到的插话标成“没送到”
     ("wp.connect.claude_code", None, "kill_all"),
     ("wp.connect.codex", None, "kill_all"),

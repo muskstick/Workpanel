@@ -10,6 +10,8 @@
   steering_arrived（来了新插话时设上的 threading.Event）。外部智能体（Claude Code、ACP）那一块按这些名字使用它。
 - LiveRun：正在进行的一轮里，用户插的话（插话 / 打断并发送）先放在这里，由各自的做法在合适的时候交给 AI。
 - TeamJob：上级派给直接下级的活：汇报了没有、验收了没有、打回了几次。
+- Bridge：派活时下级那一轮和上级这一步之间的接头，可以断开（上级不等了、下级转到后台，见 wp.agents.background）；
+  top_root(开关)：往上找到真正的整轮（接头还接着时算上级的）。
 
 这些对象只在运行时存在（挂在 k.runtime 里的正在运行的任务上），不存盘。
 """
@@ -87,6 +89,59 @@ class Cancel(threading.Event):
         self._wp_parent = self._wp_link = None
         if parent is not None and link is not None and hasattr(parent, "off"):
             parent.off(link)
+
+
+def top_root(cancel):
+    """往上找到真正的“整轮”：派活时下级那一轮的 root 还接在上级那一轮上时（见 Bridge），算上级的。"""
+    for _ in range(20):
+        up = getattr(cancel, "wp_up", None)
+        if up is None:
+            break
+        cancel = up
+    return cancel
+
+
+class Bridge:
+    """
+    上级派活（打回）时，下级那一轮和上级这一步之间的“接头”（见 wp.agents.background）。
+    接着的时候和以前一模一样：上级这一步被打断、上级整轮停下，下级跟着停；在下级那里点“停止”，停的是上级的整轮。
+    断开（detach，上级不等了、下级转到后台）以后：下级接着做，只听它自己的“停止”；上级这一轮结束也不影响它。
+    下级那一轮用 self.ctx 当上一级（它的 child() 和以前交下去的一样：同一件事，层数加一）。
+    """
+
+    def __init__(self, k, ctx):
+        self.root = Cancel()                    # 下级这件事自己的“停止”
+        self.cancel = Cancel(self.root)         # 下级这一轮的开关（停止了它跟着关）
+        self.root.wp_up = ctx.root              # 接着的时候，往上算是上级那一整轮（top_root、stops_boss 用）
+        self._links = []
+        step, whole = ctx.cancel, ctx.root
+
+        def cut():                              # 上级这一步被打断（或者那边等超时了）：照样把原因带下去
+            why = getattr(step, "why", None)
+            if why:
+                self.cancel.why = why
+            self.cancel.set()
+        self._link(step, cut)
+        if whole is not step:
+            self._link(whole, self.root.set)
+        self._link(self.root, whole.set)
+        self.ctx = RunContext(k, cancel=self.cancel, root=self.root, depth=ctx.depth, job=ctx.job)
+        self.attached = True
+
+    @staticmethod
+    def possible(ctx):
+        return all(hasattr(getattr(ctx, name, None), "on_cancel") for name in ("cancel", "root")) and hasattr(ctx, "job")
+
+    def _link(self, src, fn):
+        self._links.append((src, src.on_cancel(fn)))
+
+    def detach(self):
+        """断开：下级转到后台（或者下级已经做完了，把挂在上级身上的接头收掉）。"""
+        self.attached = False
+        self.root.wp_up = None
+        links, self._links = self._links, []
+        for src, fn in links:
+            src.off(fn)
 
 
 # ───────────────────────── 上级派给下级的活 ─────────────────────────
@@ -175,6 +230,8 @@ class LiveRun:
         self.lock = threading.Lock()
         self.inbox = []
         self.all = []
+        self.said = 0                       # 这一轮里用户一共插了几句话
+        self.listeners = []                 # 用户插话时马上叫的函数 fn(插话)：等下级的那一步用它转到后台（见 wp.agents.background）
         self.arrived = threading.Event()    # 来了新的插话（Claude Code、外部智能体在这里接着处理）
 
     def _changed(self, msg):
@@ -193,6 +250,13 @@ class LiveRun:
         with self.lock:
             self.inbox.append(note)
             self.all.append(note)
+            self.said += 1
+            listeners = list(self.listeners)
+        for fn in listeners:                # 在交给 AI 之前（外部智能体收到插话会先停下手头这一步）
+            try:
+                fn(note)
+            except Exception:
+                pass
         self.k.bus.emit("messages-changed", self.agent.get("Id"))
         if interrupt and self.step is not None:
             self.step.set()
@@ -248,13 +312,21 @@ class LiveRun:
         """它这会儿在等谁：它交下去（派活、找同事商量）、还没交回来的那些主体（同一件事里深一层、还在跑的）。"""
         st = self.k.runtime.get("runner") or {}
         running = list((st.get("running") or {}).values())
+        mine = top_root(self.ctx.root)
         return [o.agent for o in running
-                if o is not self and getattr(o, "ctx", None) is not None and o.ctx.root is self.ctx.root and o.ctx.depth == self.ctx.depth + 1]
+                if o is not self and getattr(o, "ctx", None) is not None and top_root(o.ctx.root) is mine and o.ctx.depth == self.ctx.depth + 1]
 
     def delivered(self, note):
         waiting = [] if note["interrupt"] else self.waiting_on()
+        running = list(((self.k.runtime.get("runner") or {}).get("running") or {}).values())
+        moving = self.ctx.depth == 0 and waiting and all(
+            getattr(o.ctx.root, "wp_up", None) is not None for o in running if any(o.agent is w for w in waiting))
         if note["interrupt"]:
             text = "✉ 已经打断，这句话交给它了"
+        elif moving:
+            # 它在等下级交回、但这一轮是你直接交代的：不再等，下级转到后台接着做（见 wp.agents.background）
+            names = "、".join(f"「{a.get('Name', '')}」" for a in waiting)
+            text = f"✉ 这句话交给它了：它不再等{names}，那边转到后台接着做，做完结果会自动交给它"
         elif waiting:
             # 交给它了，但它卡在“等下级交回来”这一步上：那一步完了它才会看到（别让人以为它没收到）
             names = "、".join(f"「{a.get('Name', '')}」" for a in waiting)

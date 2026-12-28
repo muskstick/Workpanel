@@ -29,10 +29,11 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from wp.agents import context, projects, usage
 from wp.connect import effort
 from wp.core import model, store
-from wp.ui import dialogs, theme
+from wp.ui import dialogs, notify, theme
 from wp.ui.widgets import chat_knowledge, chat_messages, pickers
 
-STEER_TIP = "不让它停下：等它做完手头这一步（比如正在跑的命令），就把这句话交给它，它会按你说的调整接下来要做的事。直接按 Enter 也是插话。"
+STEER_TIP = ("不让它停下：等它做完手头这一步（比如正在跑的命令），就把这句话交给它，它会按你说的调整接下来要做的事。直接按 Enter 也是插话。"
+             "它要是正在等下级交回（你直接交代给它的事），就不等了：下级转到后台接着做，它马上看你这句话，下级做完结果会自动交给它。")
 EXTERNAL_STEER_TIP = "外部智能体没法边做边听：会先请它停下手头这一步，再把这句话交给它，之前做过的它都记得。直接按 Enter 也是插话。"
 INTERRUPT_TIP = "马上停下手头的事（正在跑的命令会被终止，开着的确认框按拒绝算），再按这句话接着做。之前做过的它都记得。"
 IDLE_INPUT_TIP = "Enter 发送，Shift + Enter 换行"
@@ -289,6 +290,9 @@ class ChatView(QtWidgets.QWidget):
         on("show-thinking-changed", self._thinking_changed)
         on("message-withdrawn", self._withdrawn)
         on("knowledge-changed", self._knowledge_changed)
+        on("unseen-changed", self._mark_new)
+        on("chat-box-agent", self._set_from_outside)
+        on("background-changed", self._background_changed)
 
         if self.project_only:
             self.agent_box.setToolTip("只能选这个项目里的 AI 主体（跟着同一个栏目里架构图选的项目走）")
@@ -315,6 +319,33 @@ class ChatView(QtWidgets.QWidget):
             pickers.refill_agents(self.k, self.agent_box, self.widget.get("AgentId"))
         if not model.find_agent(self.k, self.widget.get("AgentId")):
             self.agent_box.setCurrentIndex(-1)
+        self._mark_new()
+
+    def _mark_new(self, *_):
+        """下拉列表里：做完了事、你还没看的主体名字前面有个蓝点（wp.ui.notify）。"""
+        pickers.mark_new(self.agent_box, notify.unseen(self.k))
+
+    def _seen_now(self):
+        """你正看着这个聊天方框（工作台在前面、这个栏目正显示）：它的新结果算看过了。"""
+        try:
+            a = self.current
+            if a is not None and self.isVisibleTo(self.window()) and self.window().isActiveWindow():
+                notify.seen(self.k, a.get("Id"))
+        except RuntimeError:
+            pass                    # 方框刚被删掉（换了布局、重新载入）
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.k.later(self._seen_now)        # 翻到这个栏目时
+
+    def _set_from_outside(self, widget):
+        """「和它聊天」、提示卡的「查看」把这个方框换成了别的主体（方框已经做好了，得自己跟着换）。"""
+        if widget is not self.widget or self.project_only:
+            return
+        agent = model.find_agent(self.k, widget.get("AgentId"))
+        if agent is not None and agent is not self.current:
+            self._fill_agents()
+            self.show_agent(agent)
 
     def _picked(self, index):
         agent = model.find_agent(self.k, self.agent_box.itemData(index))
@@ -390,6 +421,7 @@ class ChatView(QtWidgets.QWidget):
         self.knowledge.set_busy(agent is not None and model.is_busy(self.k, agent.get("Id")))
         self._knowledge_count()
         self.refresh()
+        self._seen_now()
 
     def _agents_changed(self, *_):
         if self.project_only:
@@ -539,12 +571,34 @@ class ChatView(QtWidgets.QWidget):
             p = self.project()
             text = (f"项目「{p.get('Name')}」 · " if p else "") + text
         text += " · 正在处理…" if model.is_busy(k, a.get("Id")) else ""
+        text += self._background_text(a)
         if runner() is None:
             text += " · " + NO_ENGINE
         text += self.note
         self.info.set_full(text)
         self.send_btn.setEnabled(True)
         self.refresh_buttons()
+
+    def _background_changed(self, boss_id=None, sub_id=None):
+        if self._is_current(boss_id) or self._is_current(sub_id):
+            self.refresh()
+
+    def _background_text(self, a):
+        """上级不等了、转到后台接着做的那些（wp.agents.background）：上级这边写出谁还在后台做；下级那边写明点停止只停它。"""
+        bg = pickers.optional("wp.agents.background")
+        if bg is None:
+            return ""
+        try:
+            subs = bg.of_boss(self.k, a.get("Id"))
+            boss = bg.boss_of(self.k, a.get("Id"))
+        except Exception:
+            return ""
+        text = ""
+        if subs:
+            text += " · 后台还在做：" + "、".join(f"「{s.get('Name', '')}」" for s in subs) + "（做完结果自动交回）"
+        if boss is not None:
+            text += f" · 在后台做「{boss.get('Name', '')}」交下来的事（点停止只停它）"
+        return text
 
     def refresh_buttons(self):
         """按钮跟着状态变：没在干活时是“发送”。在干活时，输入框空着是“停止”，写了字就是“打断并发送”，旁边多一个“插话”。"""
@@ -559,8 +613,9 @@ class ChatView(QtWidgets.QWidget):
         elif typed:
             self.send_btn.setToolTip(INTERRUPT_TIP)
         else:
-            self.send_btn.setToolTip("停下这一轮。它在做上级交下来的事：上级的整轮（连同其他下级）也会一起停下"
-                                     if self._stops_boss(a) else "停下这一轮（连同它交给下级的部分）")
+            self.send_btn.setToolTip(("停下这一轮。它在做上级交下来的事：上级的整轮（连同其他下级）也会一起停下"
+                                      if self._stops_boss(a) else "停下这一轮（连同它交给下级的部分）")
+                                     + ("。已经转到后台的下级不会停：要停就到它们自己的会话里点停止" if self._background_text(a).startswith(" · 后台") else ""))
         self.steer_btn.setVisible(busy)
         self.steer_btn.setEnabled(typed and not self.attachments)       # 带附件的话不能插话，只能“打断并发送”
         ai = model.find_ai(self.k, a.get("AiId"))
