@@ -326,7 +326,7 @@ try:
     c["Ais"].append(dsh)
     loner = model.new_agent("外部", AiId=dsh["Id"])
     ok, why = chat_knowledge.usable(k, loner)
-    check(not ok and "外部智能体" in why, f"an ACP agent is told it cannot use the tools ({why})")
+    check(ok and not why, f"an ACP agent can use the tools: they reach it through the app's tool relay ({why})")
 
     # ───────── 7. 它所在项目的架构图和挂的资料，也每一轮自动带上 ─────────
     from wp.agents import panel_tools_arch  # noqa: E402

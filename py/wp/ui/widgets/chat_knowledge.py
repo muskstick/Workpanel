@@ -42,10 +42,8 @@ def usable(k, agent):
     ai = model.find_ai(k, (agent or {}).get("AiId"))
     if ai is None:
         return False, "它还没有绑定 AI。"
-    if model.is_external(ai) and not model.is_claude_code(ai):
-        return False, (f"它由外部智能体「{ai.get('Name')}」驱动，这类 AI 用不了知识点工具，不能自己记、自己整理"
-                       "（你定的规范照样每一句都带给它）。")
-    if not model.is_claude_code(ai) and not model.is_codex(ai) and ai.get("SupportsTools", True) is False:
+    # 外部智能体（ACP）的知识点工具经工作台的工具通道交给它（2026-12-29 起）
+    if not model.is_external(ai) and not model.is_codex(ai) and ai.get("SupportsTools", True) is False:
         return False, "它绑定的模型没有开“工具调用”，没法自己记知识点。"
     return True, ""
 

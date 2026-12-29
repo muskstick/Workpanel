@@ -161,6 +161,15 @@ check("Claude 格式" in presets.format_hint("openai", "https://example.com/anth
 check("OpenAI 兼容" in presets.format_hint("anthropic", "https://api.z.ai/api/paas/v4"), "an OpenAI-shaped address with the Claude type is flagged")
 check(presets.format_hint("openai", "https://api.openai.com/v1") == "" and presets.format_hint("anthropic", "https://api.anthropic.com") == "",
       "matching type and address: no hint")
+grok = [p for p in presets.all_presets() if p.get("Provider") == "xAI"]
+check(len(grok) == 1 and grok[0]["Protocol"] == "openai" and grok[0]["BaseUrl"] == "https://api.grok.com/v1" and grok[0]["Model"] == "grok-4.7"
+      and "按量付费" in grok[0]["Detail"] and presets.format_hint("openai", grok[0]["BaseUrl"]) == ""
+      and presets.recognize(grok[0]["BaseUrl"]) is None and not presets.plan_only_name(grok[0]["BaseUrl"]),
+      f"Grok preset: api.grok.com, OpenAI-compatible, grok-4.7, called by the workbench directly ({grok[:1]})")
+build = [p for p in presets.all_presets() if p.get("Name") == "Grok Build"]
+check(len(build) == 1 and build[0]["Protocol"] == "acp" and build[0]["BaseUrl"] == "grok" and build[0]["Model"] == "agent stdio"
+      and "订阅额度" in build[0]["Detail"] and "grok login --device-auth" in build[0]["Note"] and "XAI_API_KEY" in build[0]["Note"],
+      f"Grok Build preset: the official grok program as an ACP agent (grok agent stdio), logging in with the user's own account ({build[:1]})")
 
 # ───────────────────────── 6. 获取最新模型：200 里写着的错误也认得出来 ─────────────────────────
 

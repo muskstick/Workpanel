@@ -528,6 +528,243 @@ check("包了进去" in r["error"], f"acp: a work folder that contains the app's
 acp.dispose_all(k)
 check(not acp._rt(k)["live"], "acp: dispose_all closes the agent programs")
 
+# ───────────────────────── 6b. 外部智能体用工作台自己的工具（工具通道）、登录方式 ─────────────────────────
+
+from wp.connect import acp_connection  # noqa: E402
+
+
+class AcpTools(FakeTools):
+    """代替 wp.agents.tools：三个工作台工具；extra 打开时多一个（看工具清单变了对方知不知道）。"""
+    extra = False
+    steered = threading.Event()         # 测试插话的那一刻
+    slow_log = []
+
+    @staticmethod
+    def definitions(k_, agent, ctx=None):
+        out = [{"name": n, "description": n, "parameters": {"type": "object", "properties": {}}}
+               for n in ("panel_read", "server_read_file", "slow_tool", "wait_sub")]
+        if AcpTools.extra:
+            out.append({"name": "server_run_command", "description": "x", "parameters": {"type": "object"}})
+        return out + [{"name": "read_file", "description": "文件工具不走通道", "parameters": {"type": "object"}}]
+
+    @staticmethod
+    def execute(k_, agent, name, args, ctx=None):
+        if name == "slow_tool":
+            # 一直做到这次调用被叫停（最多 15 秒）
+            ctx.cancel.wait(15)
+            AcpTools.slow_log.append(("slow", ctx.cancel.is_set()))
+            return {"text": "SLOW-DONE", "is_error": False, "brief": "慢活做完"}
+        if name == "wait_sub":
+            # 像等下级的派活：用户一插话，下级转到后台，这一步过一小会儿就交回
+            AcpTools.steered.wait(15)
+            time.sleep(0.3)
+            AcpTools.slow_log.append(("wait_sub", ctx.cancel.is_set()))
+            return {"text": "MOVED-TO-BACKGROUND", "is_error": False, "brief": "转到后台"}
+        return FakeTools.execute(k_, agent, name, args, ctx)
+
+
+real_tools = tool_relay._tools
+tool_relay._tools = lambda: AcpTools
+proj3 = work / "proj3"
+proj3.mkdir()
+ext2 = model.new_agent("外部带工具", AiId=acp_ai["Id"], WorkDir=str(proj3), CodeAccess="ReadOnly", Role="测试工具通道")
+cfg["Agents"].append(ext2)
+
+
+def acp2(prompt, ctx=None, answer="允许这一次"):
+    return acp_turn(prompt, agent=ext2, answer=answer, ctx=ctx)
+
+
+asked.clear()
+r, ev = acp2("ACP-TOOLS")
+check(r["text"] == "TOOLS=panel_read,server_read_file,slow_tool,wait_sub changed=False brief=True",
+      f"acp relay: the agent starts the app's tool relay from session/new and lists only the app's own tools; the first prompt explains them ({r})")
+r, _ = acp2("ACP-INFO")
+check("mcp=1" in r["text"] and "brief=False" in r["text"], f"acp relay: the explanation is not repeated while nothing changed ({r['text'][-40:]})")
+r, ev = acp2('ACP-RELAY panel_read {"widget": "待办"}')
+check(r["text"] == 'RELAY-RESULT FAKE-RESULT panel_read {"widget": "待办"}' and not asked and FakeTools.calls[-1][:2] == ("外部带工具", "panel_read"),
+      f"acp relay: an app tool is allowed without a second question and runs in the app ({r['text'][:80]}, asked={len(asked)})")
+check("🔧 假工具 panel_read" in texts(ev, "tool") and any(isinstance(d, dict) and d.get("result") == "读到了" for d in texts(ev, "tool_result")),
+      "acp relay: the chat line uses the app's own wording and one-line result")
+audit = (Path(os.environ["WORKPANEL_PY_DATA"]) / "audit.log").read_text(encoding="utf-8")
+check("工作台自己的工具，执行时由工作台按权限把关" in audit, "acp relay: the automatic yes is written to the audit log")
+r, _ = acp2('ACP-RELAY-NOASK read_file {"path": "a"}')
+check(r["text"].startswith("RELAY-FAILED") and "没有授权" in r["text"], f"acp relay: a tool that is not offered is refused ({r['text'][:60]})")
+AcpTools.extra = True
+r, _ = acp2("ACP-TOOLS")
+check(r["text"] == "TOOLS=panel_read,server_read_file,slow_tool,wait_sub,server_run_command changed=True brief=True",
+      f"acp relay: when its tools change the agent is told to list them again, and the explanation is repeated ({r})")
+AcpTools.extra = False
+
+conn = acp._rt(k)["live"][acp_ai["Id"]]
+sid = ext2["AcpSessionId"]
+relay_entry = conn.relays[sid][0]
+calls_before = len(FakeTools.calls)
+replies, code = in_background(lambda: relay_talk(relay_entry, [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "panel_read", "arguments": {}}}]))
+check(replies[1] and replies[1]["result"]["isError"] and "没有正在进行的对话" in replies[1]["result"]["content"][0]["text"]
+      and len(FakeTools.calls) == calls_before and replies[0]["result"]["capabilities"]["tools"].get("listChanged") is True,
+      "acp relay: between turns a call through the channel is refused and nothing runs")
+
+ctx = new_ctx()
+AcpTools.slow_log.clear()
+threading.Timer(1.5, lambda: steer(ctx, ext2, "换个事做", interrupt=True)).start()
+t0 = time.time()
+r, ev = acp2("ACP-RELAY slow_tool {}", ctx=ctx)
+check(AcpTools.slow_log == [("slow", True)] and r["text"].startswith("ACP-REPLY: 换个事做") and time.time() - t0 < 12,
+      f"acp relay: 'interrupt and send' stops the app tool it is waiting for, then hands over the note ({AcpTools.slow_log}, {r['text'][:40]})")
+ctx = new_ctx()
+AcpTools.slow_log.clear()
+AcpTools.steered.clear()
+
+
+def plain_steer():
+    steer(ctx, ext2, "顺便看看服务器 2")
+    AcpTools.steered.set()
+
+
+threading.Timer(1.5, plain_steer).start()
+r, ev = acp2("ACP-RELAY wait_sub {}", ctx=ctx)
+check(AcpTools.slow_log == [("wait_sub", False)] and r["text"].startswith("ACP-REPLY: 顺便看看服务器 2")
+      and any(isinstance(d, dict) and d.get("result") == "转到后台" for d in texts(ev, "tool_result")),
+      f"acp relay: a plain note lets the waiting app tool hand back first (the subordinate moves to the background), then stops ({AcpTools.slow_log}, {r['text'][:40]})")
+
+calls = {"n": 0}
+real_unreviewed = acp._unreviewed
+
+
+def fake_unreviewed(k_, agent, ctx_):
+    calls["n"] += 1
+    return "「甲」" if calls["n"] <= 1 else ""
+
+
+acp._unreviewed = fake_unreviewed
+r, ev = acp2("你好")
+acp._unreviewed = real_unreviewed
+check(r["text"].startswith("ACP-REPLY: 【工作台提醒】「甲」") and any("还没有验收" in str(d) for d in texts(ev, "status")),
+      f"acp relay: a boss that wants to finish with an unreviewed report is reminded ({r['text'][:50]})")
+
+check(acp_connection.relay_tool("mcp__workpanel__delegate_task", ["delegate_task", "send_back"]) == "delegate_task"
+      and acp_connection.relay_tool("workpanel/send_back", ["delegate_task", "send_back"]) == "send_back"
+      and acp_connection.relay_tool("delegate_task", ["delegate_task"]) is None
+      and acp_connection.relay_tool("delegate_task", ["delegate_task"], alone=True) == "delegate_task"
+      and acp_connection.relay_tool("workpanel server_read_file", ["server_read"]) is None
+      and acp_connection.relay_tool("Run: rm -rf /", ["server_read"]) is None,
+      "acp relay: app tools are recognised by their full name (and the server name unless they are the only MCP server)")
+check(acp_connection.relay_call("use_tool", {"tool_name": "workpanel__knowledge_read", "tool_input": {"node": "1"}}, ["knowledge_read"])
+      == ("knowledge_read", {"node": "1"})
+      and acp_connection.relay_call("mcp__workpanel__panel_read", {"widget": "a"}, ["panel_read"]) == ("panel_read", {"widget": "a"})
+      and acp_connection.relay_call("Create helper", {"name": "panel_read"}, ["panel_read"]) is None,
+      "acp relay: Grok Build's way of reporting an MCP call (tool_name + tool_input) is recognised too")
+
+# 像 Grok Build 那样的对方（2.0.31 实测）：不理会“工具清单变了”，MCP 调用先报 use_tool 再报 workpanel__名字，被拒绝后自己停下
+deaf_ai = model.new_ai("模拟 Grok", "acp")
+deaf_ai["Command"] = sys.executable
+deaf_ai["Args"] = [str(TOOLS / "mock_acp.py")]
+secret.put(deaf_ai, "Env", "MOCK_ACP_DEAF=1")
+cfg["Ais"].append(deaf_ai)
+proj4 = work / "proj4"
+proj4.mkdir()
+ext3 = model.new_agent("像 Grok 的", AiId=deaf_ai["Id"], WorkDir=str(proj4), CodeAccess="ReadOnly", Role="测试")
+cfg["Agents"].append(ext3)
+
+
+def acp3(prompt, answer="允许这一次"):
+    answers["next"] = answer
+    events, on_event = collect()
+    return in_background(lambda: acp.run_turn(k, ext3, deaf_ai, prompt, new_ctx(), on_event)), events
+
+
+asked.clear()
+r, ev = acp3('ACP-RELAY panel_read {"widget": "便签"}')
+check(r["text"] == 'RELAY-RESULT FAKE-RESULT panel_read {"widget": "便签"}' and not asked
+      and "🔧 假工具 panel_read" in texts(ev, "tool") and any(isinstance(d, dict) and d.get("result") == "读到了" for d in texts(ev, "tool_result")),
+      f"acp grok-like: a call reported as use_tool → workpanel__panel_read is allowed without asking and shown in the app's words ({r['text'][:60]})")
+AcpTools.extra = True
+r, _ = acp3("ACP-INFO")
+AcpTools.extra = False
+check("resumed=True" in r["text"] and "closed=1" in r["text"] and "brief=True" in r["text"],
+      f"acp grok-like: when its tools change and it does not list them again, the session is closed and resumed so it gets the new ones ({r['text'][-45:]})")
+r, ev = acp3("ACP-EDIT", answer="拒绝")
+check(any("有操作被拒绝了" in str(d) for d in texts(ev, "status")) and not any(d == "（已停止）" for d in texts(ev, "status")),
+      "acp grok-like: when it stops after a refusal the chat says so, not that the user stopped it")
+check(not acp_connection.grok_signed_in({"GROK_HOME": str(proj4)}), "acp grok: no auth.json in its home → not signed in")
+(proj4 / "auth.json").write_text("{}", encoding="utf-8")
+check(acp_connection.grok_signed_in({"GROK_HOME": str(proj4)}) and acp_connection.grok_signed_in({"GROK_AUTH": "x"}),
+      "acp grok: a saved sign-in (or one given in its variables) counts as signed in")
+acp.dispose_all(k)
+check(not tool_relay._rt(k)["sessions"], "acp relay: closing the agent program closes its channels")
+
+# 登录方式：先试已经登录过的账号，要密钥的放最后；都不行时说清楚怎么登录
+def auth_ai(spec):
+    a = model.new_ai("模拟登录 " + spec, "acp")
+    a["Command"] = sys.executable
+    a["Args"] = [str(TOOLS / "mock_acp.py")]
+    secret.put(a, "Env", "MOCK_ACP_AUTH=" + spec)
+    cfg["Ais"].append(a)
+    return a
+
+
+def auth_log(a):
+    who = model.new_agent("登录测试", AiId=a["Id"], WorkDir=str(proj3), CodeAccess="ReadOnly")
+    cfg["Agents"].append(who)
+    r_ = in_background(lambda: acp.run_turn(k, who, a, "ACP-AUTHLOG", new_ctx(), None))
+    acp.disconnect(k, a)
+    return r_["text"]
+
+
+a1 = auth_ai("xai.api_key=ok;cached_token=ok")
+check(auth_log(a1) == "AUTH tried=cached_token+headless", "acp login: the logged-in account is tried before an API key, without a browser")
+a2 = auth_ai("cached_token=fail;xai.api_key=ok")
+check(auth_log(a2) == "AUTH tried=cached_token+headless,xai.api_key+headless", "acp login: when the account is not logged in the next method is tried")
+a4 = auth_ai("cached_token=ok;xai.api_key=ok\nMOCK_ACP_DEFAULT_AUTH=xai.api_key")
+check(auth_log(a4) == "AUTH tried=xai.api_key+headless", "acp login: the method the agent itself says it would use is tried first")
+a3 = auth_ai("cached_token=fail;xai.api_key=fail")
+try:
+    in_background(lambda: acp.test(k, a3))
+    err = ""
+except Exception as e:      # noqa: BLE001
+    err = str(e)
+check("对方要求先登录" in err and "Login cached_token" in err and "Login xai.api_key" in err and "单独运行一次" in err,
+      f"acp login: when every method fails it says which and how to log in ({err[:80]})")
+check(acp_connection.program_name(r"C:\Users\x\.grok\bin\grok.exe") == "grok" and "grok login --device-auth" in acp_connection.login_hint("grok"),
+      "acp login: Grok Build gets its own login instructions")
+# 「登录 Grok 账号…」：打开 grok 自己的登录（grok login），不带“别开浏览器”；找 grok 也去它官方的安装位置
+launched = []
+real_launch = acp._launch
+acp._launch = lambda args, env: launched.append((args, env))
+fake_home = work / "home"
+(fake_home / ".grok" / "bin").mkdir(parents=True)
+(fake_home / ".grok" / "bin" / "grok.exe").write_bytes(b"")
+real_home, real_path = Path.home, os.environ.get("PATH", "")
+Path.home = classmethod(lambda cls: fake_home)
+os.environ["PATH"] = ";".join(p_ for p_ in real_path.split(";") if ".grok" not in p_.lower())
+try:
+    grok_ai = model.new_ai("Grok Build", "acp")
+    grok_ai["Command"] = "grok"
+    grok_ai["Args"] = ["agent", "stdio"]
+    secret.put(grok_ai, "Env", "GROK_HOME=" + str(fake_home / "gh"))
+    found = acp_connection.locate("grok")
+    acp.login(k, grok_ai)
+    args_, env_ = launched[-1]
+    check(found == str(fake_home / ".grok" / "bin" / "grok.exe") and args_ == [found, "login"]
+          and env_.get("GROK_DISABLE_AUTOUPDATER") == "1" and "NO_OPEN_BROWSER" not in env_ and env_.get("GROK_HOME") == str(fake_home / "gh"),
+          f"acp login: 「登录 Grok 账号…」 runs grok login (found in ~/.grok/bin even when PATH has not caught up), with the AI's own variables ({args_})")
+    dsh_like = dict(grok_ai, Command="dsh")
+    try:
+        acp.login(k, dsh_like)
+        refused = False
+    except RuntimeError:
+        refused = True
+    check(refused and acp.can_login(grok_ai) and not acp.can_login(dsh_like), "acp login: only Grok Build gets a login the app can open")
+finally:
+    Path.home = real_home
+    os.environ["PATH"] = real_path
+    acp._launch = real_launch
+acp.dispose_all(k)
+tool_relay._tools = real_tools
+
 # ───────────────────────── 7. MCP 服务 ─────────────────────────
 
 srv = model.new_mcp("mock")

@@ -167,7 +167,7 @@ legacy-csharp/             以前的 C# 版（不再维护、不再编译，只�
   on_event 的种类：`"text"`、`"thinking"`（一段段的字）、`"tool"`（以“🔧 ”开头的一行，成为 Role="tool" 的消息）、`"status"`、
   `"tool_result"` `{"id","tool","line","result","is_error"}`（把内容等于 tool 的那条工具消息换成 line）、`"break"`（这一段回答结束，下一段另起一条）。
 - `claude_code.test(k, ai) -> (ok, text)`；`acp.test(k, ai) -> str`；`install(...) -> {"changed","path","summary"}`，取消时抛 `InterruptedError`。
-- `tool_relay.open_session(k, agent, ctx, gone=None) -> {"command","args","env","token"}`，还有 `close_session`、`take`、`tools_for`、`stop`。
+- `tool_relay.open_session(k, agent, ctx, gone=None, lasting=False) -> {"command","args","env","token"}`，还有 `close_session`、`take`、`tools_for`、`stop`、`session_of`；lasting 的（给 ACP 会话的）用 `Session.bind(ctx, step)` / `unbind(step)`、`offered()`、`busy()`、`refresh_list()`。
 - `mcp.call(k, server_id, name, args, cancel=None, agent=None, ctx=None, ask=None) -> {"text","is_error","brief"}`，停下时抛 `CancelledError`；
   给了 agent 就重新查授权、没有 AutoApprove 就弹框确认；没给 agent 表示调用方已经确认过（AI 引擎的 `_call_mcp` 自己问，所以不重复问）。
 - `mcp.tools_for(k, agent)` 不等连接（没连过的在后台开始连）；`mcp.ensure_for_agent(k, agent, report, cancel)` 等连上。另有 `connect`、`connect_async`、`disconnect`、`state`、`find`、`servers_for`、`import_json`、`delete`。
@@ -273,7 +273,7 @@ Arch = {
 
 - 每个主体一份自己的知识点树，存在主体身上：`Knowledge`（`[{"Id","Title","Text","Time","Children":[...]}]`）、`KnowledgeTime`、`KnowledgeUndo`（`{"Nodes","What","Time"}`，大改前留的一份底）。清空会话不动它们。
 - 权限和「项目架构图」一样直接给：`tools.definitions` 里每个主体都有 `knowledge_read` / `knowledge_change`（add / update / remove / move / organize），不用开 PanelAccess，也不弹确认框（改的只是它自己的笔记，工具里没有“看、改别人的”参数）；照样记 audit.log。读写都经 `tools.on_ui` 在界面线程上做。代码：`wp/agents/knowledge.py`。
-- 系统提示（`runner.system_prompt`、`context_for`、`claude_code.role_text`）里带着现在的框架（`knowledge.brief`：超过 `PROMPT_CHARS` 只列标题），所以它每一轮都“记得”。Claude Code 经工作台自带的通道拿到这两个工具，Codex 拿到的是 dynamicTools；ACP 智能体用不了。
+- 系统提示（`runner.system_prompt`、`context_for`、`claude_code.role_text`）里带着现在的框架（`knowledge.brief`：超过 `PROMPT_CHARS` 只列标题），所以它每一轮都“记得”。Claude Code 和 ACP 智能体经工作台自带的通道拿到这两个工具，Codex 拿到的是 dynamicTools。
 - 规范（像 skill 一样约束它，2026-12-06）：节点上的 `Rule`（用户定的）/ `Suggested`（它用 `suggest_rule` 提议的，等用户确认）。`knowledge.rules_brief` 放在系统提示最前面（紧跟“你是谁”：`runner.system_prompt` / `context_for`、`claude_code.role_text`；ACP 智能体每一句都带，见 `acp._rules`），要求动手前对照、做完自查，上级交代的和规范冲突时照规范做。规范连同下面的条目 AI 改不了、删不了、加不了、挪不走（`lock_of`），organize 必须原样保留（写一行“- 📌 标题”就行，`_sig` 比较）；只有 `user_set_rule` / `user_add_rule` / `user_edit`（知识点栏的右键菜单、「📌 写规范」AddRuleBtn）能定、能改。
 - 聊天框：「📚 知识点」（KnowledgeBtn，开没开记在方框的 `ShowKnowledge`）拉开右边的 `chat_knowledge.KnowledgePanel`：编号和它看到的一样的树、选中看要点、右键复制 / 删掉、“⋯”里复制整个框架 / 恢复到上次大改之前 / 清空；「让它总结整理」（OrganizeBtn）发 `ORGANIZE_PROMPT` 给它。测试：tests/test_knowledge.py（mock_server 的 CMD-KNOW / KNOW-ECHO）。
 
@@ -321,6 +321,28 @@ Arch = {
 
 用户反映 AI 做完事后不知道是哪个窗口做完的（每小时的巡检一多，标题只写“N 件事有结果了”，右上角小字 2.5 秒就没了）。现在 `wp.ui.notify`：你正看着它的会话时照旧只有小字；别的情况右上角弹提示卡（谁、它最后说的第一句正文，点「查看」打开它的会话；你不在工作台时一直留着），并记成“有新结果”直到你在聊天方框里看到它——左边栏「🔔 N 个新结果」逐个列出，聊天方框正显示它的那个栏目名后面带「●」，聊天方框下拉里它前面有蓝点；不在工作台时标题写出每个 AI 的名字（超过 3 个写“等 N 个 AI”）。“有新结果”只放在 k.runtime 里（重新载入不丢，关掉就没了）。顺手修了：聊天方框已经做好时，「和它聊天」以前不会把它换过去。
 你不在工作台时还会在 Windows 右下角弹通知（QSystemTrayIcon，点通知打开那个 AI 的会话），「设置 → 程序」最上面选三档：做完、出错都通知（默认）/ 只在出错、停下来等我决定时 / 不通知（存在 SystemNotify），可以「发一条试试」。测试用 k.runtime["system_notify"] 记下来，不真的弹。
+
+## 外部智能体（ACP）也能用工作台的工具；接入 Grok Build（2026-12-29）
+
+用户要接 Grok，想花订阅额度。官方的 Grok Build 命令行程序（grok）有 ACP 模式 `grok agent stdio`（docs.grok.com/build/cli/headless-scripting），所以按外部智能体接（预设「Grok Build · 套餐」：启动命令 grok、参数 agent stdio），登录由用户自己在命令行里运行一次 grok 完成，工作台不碰。按量的 xAI API 另有预设（api.grok.com，OpenAI 兼容）。
+以前 ACP 智能体只有它自己的工具，派活、服务器、面板、知识点都用不了；用户主要拿 AI 做服务器巡检和派活，所以补上：
+- `acp_connection.ensure_session` 开会话（session/new、session/resume）时在 mcpServers 里多放一个叫 workpanel 的服务 = 工具通道（`tool_relay.open_session(..., lasting=True)`：整个会话一个口子，连接断了、同一个主体换了会话就关）。每一段对话 `bind(ctx, step)`，结束 `unbind`；两段之间来的调用一律不做。执行照旧走 `tools.execute_full`，权限、确认框、备份、记录和别的 AI 一样。工具清单变了（分了服务器……）发 `notifications/tools/list_changed`。
+- 它来请求许可时（`_on_request`），标题里完整出现交给它的工具名并提到 workpanel（会话里只有这一个 MCP 服务时光有名字也算，改文件 / 运行命令类的除外）就直接允许，记进 audit.log（`relay_tool`）；认不出来的照旧按“说不清类别的操作”问用户——宁可多问一次。Grok 怎么给 MCP 工具起标题文档没写，没用真程序验证过。
+- 没有系统提示可写，所以 `acp.briefing`（团队、服务器、面板、架构图、知识点：和 Claude Code 的 role_text 同一份说明，工具名不带前缀）写在新会话第一句话前面，以后只在交给它的工具、团队、分给它的服务器、面板权限变了时再写（`_situation_key`）；用户在「服务器」栏目里正看着什么每一句都带。上级验收：还有汇报没验收就要结束时提醒它，最多 3 次。
+- 插话：对方没法边做边听，照旧先请它停下这一段。它正在等工作台的工具（比如等下级）时，普通插话先等最多 1 秒（`RELAY_GRACE`），让转到后台的派活先交回结果再停；“打断并发送”马上停，正在执行的工作台工具跟着停。
+- 登录：对方列出的登录方式一个个试，先试登录过的账号、要密钥的放最后（不悄悄改成按量花钱），带 `_meta.headless` 请它别弹浏览器；都不行时写清每种的原因和怎么登录（grok 有专门的说法）。启动 grok 时设 `GROK_DISABLE_AUTOUPDATER=1`（文档要求自动化时别让它自己更新）。
+- 测试：tests/test_external.py 第 6b 段（tools/mock_acp.py 会像真程序那样启动工具通道、调工具；`MOCK_ACP_AUTH` / `MOCK_ACP_DEFAULT_AUTH` 指定它报的登录方式；`MOCK_ACP_DEAF=1` 学 Grok 的样子）。
+- 同一天用户同意后装了真的 Grok Build 2.0.31（官方脚本，装在 ~/.grok/bin），让它连本机的模拟 AI（假密钥、GROK_HOME 放在临时文件夹）跑通了：握手、登录、开会话、经工具通道调工作台的工具、停止、打断、断开后接着会话。实测和文档不一样、已经照实测改的：
+  - 登录方式叫 `grok.com`（账号）和 `xai.api_key`（有 XAI_API_KEY 时才有），不是文档写的 cached_token；它在 `_meta.defaultAuthMethodId` 里说默认用哪种（登录过账号就是账号），先试那种。没登录时请它用账号登录，它不回答也不报错，一直等——所以没有 `GROK_HOME\auth.json` 就不去试（`grok_signed_in`）。每次连上都要先登录，不然开会话报 Authentication required。还设 `NO_OPEN_BROWSER=1`（它自己认的“别开浏览器”）。没有 agentInfo，版本在 `_meta.agentVersion`。
+  - 它不把 MCP 工具直接给模型，而是用 GetMcpTools / CallMcpTool；请求许可时标题是 `workpanel__工具名`、类别 other，原始输入是 `{"tool_name", "tool_input"}`；最先那条 tool_call 的标题只是 use_tool，后面才改（`relay_call` 看原始输入；对方改了说法，那一行照后来的写）。
+  - 它不理会 `notifications/tools/list_changed`：交给它的工具变了，等 1 秒（`RELIST_WAIT`）它没重新取清单，就 session/close 再 session/resume（`reopen_session`），之前的对话它照样记得，工具通道重新启动。
+  - 读文件、搜索和它认为只读的命令（cat、echo、type……，工作目录以外的也行）它不来问就做；写、删、会改东西的命令会来问。`GROK_PERMISSION_ASK_LOCAL_READS`、`GROK_SANDBOX` 在 Windows 上都没让它改成来问。「AI 团队」里对用 grok 的主体照实写明（`team_summaries.GROK_NOTE`）。被拒绝后它自己以 cancelled 结束这一轮，聊天里写“有操作被拒绝了”而不是“已停止”。
+  - 模型接口它走 Responses（`/v1/responses`，流式），默认模型 grok-4.6。账号登录后走它自己的 CLI 通道花订阅额度——这一点没用真账号验证过。
+- 「设置 → AI 接入」里启动命令是 grok 的外部智能体有「登录 Grok 账号…」（`acp.login`：在看得见的命令行窗口里跑 `grok login`，出错时停住；和 Claude Code、Codex 的登录按钮一样，工作台不经手账号密码）。找 grok 时 PATH 里没有就去 `~/.grok/bin`（`acp_connection.locate`）：刚装好时已经开着的工作台记的 PATH 还是旧的。
+
+## 部件先放进布局再显示（2026-12-29）
+
+用户说面板“老是有什么东西一闪就没了”。实测是工作台自己：「定时任务」列表每 30 秒刷新，每一项的两行小字在放进布局之前就 `setVisible(True)`——还没有父部件的部件一显示就单独成一个窗口（标题 Workpanel，约 0.02 秒），接着放进布局才消失。同样写法的还有布局编辑的提示、打开着知识点栏的聊天方框、左边栏「🔔 新结果」按钮，都已改成先放进布局（或建的时候就给父部件）再 setVisible。规矩：**没有父部件的部件不要先 show / setVisible(True)**。tests/test_shell.py 装了一个全局的事件过滤器（StrayWindows），整个测试里有任何部件这样冒出来就失败，并写出是哪一行代码。
 
 ## 自测
 

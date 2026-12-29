@@ -121,6 +121,21 @@ try:
     claude = lambda n: efforts.rule(api("https://api.anthropic.com", n, "anthropic")).levels      # noqa: E731
     check(claude("claude-opus-5-5") == five and claude("claude-opus-4-6") == ("low", "medium", "high", "max") and claude("claude-haiku-4-5") == ()
           and claude("claude-haiku-5-5") == five and claude("claude-opus-4-5") == ("low", "medium", "high"), "api: Claude's levels follow the model too")
+    GROK = "https://api.grok.com/v1"
+    grok = [(GROK, "grok-4.7", ("low", "medium", "high", "xhigh")), (GROK, "grok-4.6", ("low", "medium", "high", "xhigh")),
+            (GROK, "grok-4.5", ("low", "medium", "high")), (GROK, "grok-4.3", ("low", "medium")),
+            (GROK, "grok-4.20-0309-non-reasoning", ()), ("https://api.x.ai/v1", "grok-4.7", ("low", "medium", "high", "xhigh")),
+            (GROK, "grok-4.20-0309-reasoning", five)]
+    wrong = [(n, efforts.rule(api(u, n)).levels) for u, n, want in grok if efforts.rule(api(u, n)).levels != want]
+    check(not wrong and efforts.rule(api(GROK, "grok-4.20-0309-non-reasoning")).why and efforts.rule(api(GROK, "grok-4.7")).default == "high",
+          f"api: Grok's levels follow docs.grok.com (4.20 is older than 4.3, not newer; wrong: {wrong})")
+    check(val(api(GROK, "grok-4.3", Effort="high")) == "medium" and val(api(GROK, "grok-4.7", Effort="max")) == "xhigh",
+          "api: Grok — a level the model lacks becomes the nearest one it has")
+    one = [{"role": "user", "content": "hi"}]
+    body = ai_client._build_openai(api(GROK, "grok-4.7", MaxTokens=8000), GROK, "", one, None)[2]
+    other = ai_client._build_openai(api(DS, "deepseek-flash", MaxTokens=8000), DS, "", one, None)[2]
+    check(body.get("max_completion_tokens") == 8000 and "max_tokens" not in body and other.get("max_tokens") == 8000
+          and "max_completion_tokens" not in other, "api: Grok gets max_completion_tokens (max_tokens is deprecated there), others as before")
     check(val(api(ZAI, "glm-5.4", Effort="medium")) == "high" and val(api(ZAI, "glm-5.4", Effort="xhigh")) == "max"
           and val(api(QWEN, "qwen4-max", Effort="max")) == "xhigh" and val(api(ZAI, "glm-5.1", Effort="high")) == "",
           "api: a level the model lacks becomes the next one up; none at all sends nothing")

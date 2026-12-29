@@ -191,6 +191,12 @@ def problem(k, ai):
     return ""
 
 
+def _is_grok(ai):
+    """由 Grok Build（启动命令是 grok）驱动的外部智能体：设置页给它「登录 Grok 账号…」。"""
+    import os
+    return (ai or {}).get("Protocol") == "acp" and os.path.splitext(os.path.basename(ai.get("Command") or ""))[0].lower() == "grok"
+
+
 def summary(ai):
     """列表里显示的第二行：普通 AI 显示模型名，外部智能体显示启动命令。"""
     protocol = ai.get("Protocol") or "openai"
@@ -307,7 +313,7 @@ def detail(p):
     if protocol == "claude-code":
         return "不用填地址和密钥，在 Claude Code 里用 Claude 账号登录"
     if protocol == "acp":
-        return "装在这台电脑上的另一个 AI 程序，由工作台启动"
+        return pv(p, "DetailText") or "装在这台电脑上的另一个 AI 程序，由工作台启动"
     if protocol == "codex":
         return "不用填地址和密钥，由官方的 Codex 程序调用，用 ChatGPT 账号登录"
     if "localhost" in url:
@@ -637,17 +643,18 @@ class AisView(QtWidgets.QWidget):
         al = QtWidgets.QVBoxLayout(self.agent_panel)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(4)
-        intro = _note("外部智能体是装在你电脑上的另一个 AI 程序（需要支持 ACP 协议）。工作台启动它、把你的话转给它、显示它的进展。"
-                      "它用自己的工具干活，工作台只能在它“请求许可”时按主体的权限设置把关，所以请在它自己的设置里也确认好权限。")
+        intro = _note("外部智能体是装在你电脑上的另一个 AI 程序（需要支持 ACP 协议，比如 Grok Build、DSH）。工作台启动它、把你的话转给它、显示它的进展。"
+                      "它用自己的工具读写本机文件、运行命令，工作台只能在它“请求许可”时按主体的权限设置把关，所以请在它自己的设置里也确认好权限。"
+                      "派活、服务器、面板、知识点这些工作台自己的工具，经一个叫 workpanel 的 MCP 服务交给它，由工作台执行、照常把关。")
         intro.setStyleSheet(f"color:{theme.SUB}; font-size:9pt; margin-top:12px;")
         al.addWidget(intro)
-        al.addWidget(_label("启动命令（DSH 填 dsh；也可以填某个 exe 的完整路径）"))
+        al.addWidget(_label("启动命令（Grok Build 填 grok，DSH 填 dsh；也可以填某个 exe 的完整路径）"))
         self.command_box = QtWidgets.QLineEdit()
         self.command_box.setObjectName("CommandBox")
         self.command_box.setFont(QtGui.QFont(theme.MONO, 9))
-        self.command_box.textChanged.connect(lambda t: self._set("Command", t))
+        self.command_box.textChanged.connect(lambda t: (self._set("Command", t), self._login_button()))
         al.addWidget(self.command_box)
-        al.addWidget(_label("参数（一行一个。DSH 填两行：--profile 和 acp）"))
+        al.addWidget(_label("参数（一行一个。Grok Build 填两行：agent 和 stdio；DSH 填两行：--profile 和 acp）"))
         self.args_box = QtWidgets.QPlainTextEdit()
         self.args_box.setObjectName("ArgsBox")
         self.args_box.setFont(QtGui.QFont(theme.MONO, 9))
@@ -1181,10 +1188,7 @@ class AisView(QtWidgets.QWidget):
         self.conn_panel.setVisible(not agent)
         self.endpoint_rows.setVisible((not claude or plan) and not codex)
         self.api_panel.setVisible(not agent and not claude and not codex)
-        self.login_btn.setVisible((claude and not plan) or codex)
-        self.login_btn.setText("登录 ChatGPT 账号…" if codex else "登录 Claude 账号…")
-        self.login_btn.setToolTip("打开 Codex 自己的登录窗口，它会带你到浏览器里登录 ChatGPT 账号。工作台不经手账号和密码。" if codex else
-                                  "打开 Claude Code 自己的登录窗口，它会带你到浏览器里登录。工作台不经手账号和密码。")
+        self._login_button()
         self.loading = True
         self.account_mode.setChecked(claude and not plan)
         self.plan_mode.setChecked(plan)
@@ -1547,7 +1551,7 @@ class AisView(QtWidgets.QWidget):
         elif protocol == "acp":
             ai["Command"] = pv(p, "BaseUrl") or ""
             ai["Args"] = (pv(p, "Model") or "").split()
-            msg = "已填入启动命令。前提是这台电脑上已经装好了它（DSH 的安装命令：npm install -g @deepseek-ai/dsh）。装好并配好密钥后，点「测试连接」。"
+            msg = pv(p, "Note") or "已填入启动命令。前提是这台电脑上已经装好了它（DSH 的安装命令：npm install -g @deepseek-ai/dsh）。装好并配好密钥后，点「测试连接」。"
         else:
             ai["BaseUrl"] = pv(p, "BaseUrl") or ""
             ai["Model"] = pv(p, "Model") or ""
@@ -1740,17 +1744,30 @@ class AisView(QtWidgets.QWidget):
             k.ui(done)
         threading.Thread(target=work, name="测试连接", daemon=True).start()
 
+    def _login_button(self):
+        """「登录…」按钮：Claude Code（不是套餐）、Codex、Grok Build（外部智能体，启动命令是 grok）才有。"""
+        if not hasattr(self, "login_btn"):
+            return
+        ai = self.ai or {}
+        claude, codex, grok = model.is_claude_code(ai), model.is_codex(ai), _is_grok(ai)
+        self.login_btn.setVisible((claude and not ai.get("PlanMode")) or codex or grok)
+        self.login_btn.setText("登录 ChatGPT 账号…" if codex else "登录 Grok 账号…" if grok else "登录 Claude 账号…")
+        self.login_btn.setToolTip(
+            "打开 Codex 自己的登录窗口，它会带你到浏览器里登录 ChatGPT 账号。工作台不经手账号和密码。" if codex else
+            "打开 Grok Build 自己的登录窗口（grok login），它会带你到浏览器里登录。工作台不经手账号和密码，登录存在它自己的文件夹里。" if grok else
+            "打开 Claude Code 自己的登录窗口，它会带你到浏览器里登录。工作台不经手账号和密码。")
+
     def _login(self):
         ai = self.ai
         if ai is None:
             return
-        codex = model.is_codex(ai)
-        cc = pickers.optional("wp.connect.codex" if codex else "wp.connect.claude_code")
+        codex, grok = model.is_codex(ai), _is_grok(ai)
+        cc = pickers.optional("wp.connect.codex" if codex else "wp.connect.acp" if grok else "wp.connect.claude_code")
         fn = getattr(cc, "login", None) if cc else None
+        who = "Codex" if codex else "Grok Build" if grok else "Claude Code"
         if fn is None:
-            return self._result(("Codex" if codex else "Claude Code") + " 接入那一块还没搬过来，暂时登录不了。", False)
+            return self._result(who + " 接入那一块还没搬过来，暂时登录不了。", False)
         k = self.k
-        who = "Codex" if codex else "Claude Code"
 
         def work():
             try:

@@ -66,6 +66,22 @@ def _openai(name):
     return Rule(ALL if v >= (5, 6) else ("low", "medium", "high", "xhigh") if v >= (5, 2) else ("low", "medium", "high"), "", "")
 
 
+def _grok(name):
+    """照 docs.grok.com 的 reasoning 页（2026-12-29）。注意 grok-4.20 比 4.3 还早，版本号不能直接比大小。"""
+    if "non-reasoning" in name:
+        return _none("这是 Grok 不先思考的版本，没有这一项。")
+    v = _version(name, "grok")
+    if v is None or v[0] != 4 or v[1] >= 10:            # grok-4.20 这些文档没写档位
+        return Rule(ALL, "", UNKNOWN)
+    if v >= (4, 6):
+        return Rule(("low", "medium", "high", "xhigh"), "high", "")
+    if v == (4, 5):
+        return Rule(("low", "medium", "high"), "high", "")
+    if v == (4, 3):
+        return Rule(("low", "medium"), "low", "")
+    return Rule(ALL, "", UNKNOWN)
+
+
 def rule(ai) -> Rule:
     if not ai or ai.get("Protocol") == "acp":
         return _none("外部智能体想多久由它自己的设置决定。")
@@ -86,6 +102,8 @@ def rule(ai) -> Rule:
 
     if "claude" in name:
         return _claude(name)
+    if name.startswith("grok"):
+        return _grok(name)
     if re.match(r"(gpt-|o\d)", name):
         return _openai(name)
     if "deepseek" in name:

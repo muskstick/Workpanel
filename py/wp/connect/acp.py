@@ -5,18 +5,25 @@
   外部智能体 —— 整个循环和所有工具都在对方那边。工作台只负责递话、显示进展，
                以及在对方“请求许可”时按主体的权限设置把关。对方不来问的操作，工作台拦不住。
 所以工作目录和工作台自己的文件夹重叠时整个拒绝（fence_clash）。
+工作台自己的工具（派活、服务器、面板、知识点）经工具通道交给它（见 acp_connection 和 tool_relay）：这些工具由工作台执行，
+权限照常由工作台强制，和别的 AI 用它们时一样。
 
 连接按 AI 条目各一个，放在 k.runtime["acp"]["live"]（AI 编号 → 连接）。
 """
 import importlib
+import json
 import os
 import threading
 import time
 from concurrent.futures import CancelledError
 from pathlib import Path
 
-from wp.connect import acp_connection, confirm, fence, mcp, mcp_base, steering
+from wp.connect import acp_connection, confirm, fence, mcp, mcp_base, proxy_env, steering, stdio_pipe, tool_relay
 from wp.core import secret
+
+RELAY_GRACE = 1.0       # 用户插话时，正在执行的工作台工具（比如等下级的派活）先给一秒钟交回结果，再请对方停下
+REMINDERS = 3           # 还有汇报没验收就要结束时，最多提醒几次
+RELIST_WAIT = 1.0       # 交给它的工具变了：等它重新取清单的时间，过了就关掉会话再接着（见 Connection.reopen_session）
 
 
 def _rt(k):
@@ -66,6 +73,38 @@ def ensure(k, ai):
             if rt["opening"].get(aid) is attempt:
                 del rt["opening"][aid]
         attempt["done"].set()
+
+
+def can_login(ai) -> bool:
+    """设置页的「登录…」按钮：只有 Grok Build（grok）有官方的登录命令可以替用户打开。"""
+    return (ai or {}).get("Protocol") == "acp" and acp_connection.program_name(ai.get("Command")) == "grok"
+
+
+def login(k, ai):
+    """
+    打开 Grok Build 自己的登录（grok login：一个看得见的命令行窗口，它会打开浏览器）。整个登录在它和浏览器之间完成，
+    工作台不经手账号和密码，登录存在它自己的文件夹（~/.grok）里。别的外部智能体在它们自己的程序里登录。
+    """
+    if not can_login(ai):
+        raise RuntimeError("这个外部智能体要在它自己的程序里登录，工作台没法替它打开登录。")
+    command = ai.get("Command") or ""
+    exe = acp_connection.locate(command)
+    if exe is None:
+        raise RuntimeError(f"找不到命令「{command}」。请先装好 Grok Build（安装方法见 docs.grok.com），或者填写 grok.exe 的完整路径。")
+    proxy_env.ready(k, ai)          # 登录也要联网：这个 AI 设了代理的话一并带上
+    env = dict(os.environ)
+    proxy_env.apply(k, ai, env)
+    stdio_pipe.env_set(env, "GROK_DISABLE_AUTOUPDATER", "1")
+    for key, value in mcp.parse_pairs(secret.get(ai, "Env"), "=").items():
+        stdio_pipe.env_set(env, key, value)
+    _launch([exe, "login"], env)
+
+
+def _launch(args, env):
+    """在一个看得见的命令行窗口里运行（出错时停住，好让人看清楚）。测试里换掉它。"""
+    import subprocess
+    line = subprocess.list2cmdline(args)
+    subprocess.Popen('cmd /c "' + line + ' || pause"', env=env, creationflags=0x00000010)      # CREATE_NEW_CONSOLE
 
 
 def disconnect(k, ai):
@@ -147,13 +186,54 @@ def preface(k, agent):
     return text + "）"
 
 
-def _rules(k, agent):
-    """用户在知识点栏里定的规范（见 wp.agents.knowledge.rules_brief）；没有就是空字符串。"""
+def _rules(k, agent, tools=False):
+    """用户在知识点栏里定的规范（见 wp.agents.knowledge.rules_brief）；没有就是空字符串。tools：它有没有知识点工具。"""
     try:
         from wp.agents import knowledge
-        return knowledge.rules_brief(k, agent, tools=False)
+        return knowledge.rules_brief(k, agent, tools=tools)
     except Exception:
         return ""
+
+
+def _call(module, fn, *args, default=""):
+    """别的那一块的函数（不在、调法对不上或出错时返回 default，不耽误这一轮）。"""
+    try:
+        f = getattr(importlib.import_module("wp.agents." + module), fn, None)
+        return f(*args) if f is not None else default
+    except Exception:
+        return default
+
+
+def briefing(k, agent):
+    """
+    工作台交给它的工具怎么用、团队里的情况：和 Claude Code 写进系统提示的是同一份说明（工具名不带前缀）。
+    外部智能体没有系统提示可写，所以写在话的前面：新会话的第一句，以后只在情况变了时再写（见 _situation_key）。
+    """
+    parts = [f"工作台把它自己的工具放在一个叫「{tool_relay.SERVER_NAME}」的 MCP 服务里交给了你（调用时服务名就是 {tool_relay.SERVER_NAME}；在你那边工具名前面可能多一段前缀）。"
+             "这些工具由工作台执行，用户给你的权限也由工作台把关：被拒绝时不要换个办法绕过，直接告诉用户。"]
+    for text in (_call("runner", "team_note", k, agent, ""), _call("server_tools", "brief", k, agent, ""),
+                 _call("panel_tools", "brief", k, agent, ""), _call("panel_tools_arch", "project_brief", k, agent, ""),
+                 _call("knowledge", "brief", k, agent, "")):
+        if isinstance(text, str) and text.strip():
+            parts.append(text.strip())
+    return "【工作台里的情况】\n" + "\n".join(parts)
+
+
+def _situation_key(k, agent, names):
+    """决定要不要再交代一遍的那几样：交给它的工具、团队、分给它的服务器和档位、面板权限。"""
+    servers = []
+    for s, _lv in _call("server_tools", "granted", k, agent, default=[]) or []:
+        servers.append([s.get("Id"), _call("server_tools", "access_text", k, agent, s)])
+    return json.dumps([sorted(n for n in names if n), _call("runner", "team_note", k, agent, ""), servers,
+                       bool(agent.get("PanelAccess"))], ensure_ascii=False, sort_keys=True)
+
+
+def _unreviewed(k, agent, ctx):
+    """上级验收打开时，它还没验收的下级（“「甲」、「乙」”）；没有就是空字符串。"""
+    if getattr(ctx, "job", None) is None:
+        return ""
+    names = _call("runner", "unreviewed", k, agent, ctx)
+    return names if isinstance(names, str) else ""
 
 
 def _check_fence(k, agent, cwd):
@@ -246,18 +326,40 @@ def _run(k, agent, ai, prompt, ctx, emit, from_agent):
     if cancel.is_set():
         raise CancelledError()
     sid, is_new = conn.ensure_session(agent, cwd)
+    relay, relay_alone = conn.relay_of(sid)
+    if relay is not None:
+        relay.bind(ctx, None)       # 先按这一轮看一眼交给它的工具（真正的一段在下面绑定）；变了会通知它重新取
+        if not relay.up_to_date(RELIST_WAIT) and conn.can_close and conn.can_resume:
+            # 它不理会通知（Grok Build 就这样）：关掉会话再接着，让它重新启动工具通道
+            relay.unbind(None)
+            sid, is_new = conn.reopen_session(agent, cwd, sid)
+            relay, relay_alone = conn.relay_of(sid)
+            if relay is not None:
+                relay.bind(ctx, None)
+    names = relay.offered() if relay is not None else []
     parts = []
     # 对方有自己的记忆，所以只在新会话的第一句话里交代一次“你是谁”
     if is_new:
         parts.append(preface(k, agent) + "\n")
-    rules = _rules(k, agent)
-    if rules:                   # 用户定的规范：对方没有工作台的工具，每一句都带上，免得它做着做着偏了
+    rules = _rules(k, agent, tools=any(n.startswith("knowledge_") for n in names))
+    if rules:                   # 用户定的规范：每一句都带上，免得它做着做着偏了
         parts.append(rules + "\n")
+    if relay is not None:
+        # 工作台交给它的工具、团队和服务器的情况：新会话（或工作台重启后接着的会话）交代一次，以后变了才再交代
+        key = _situation_key(k, agent, names)
+        if conn.briefed.get(sid) != key:
+            parts.append(briefing(k, agent) + "\n")
+            conn.briefed[sid] = key
+        else:
+            seen = _call("server_tools", "_viewing", k, agent)      # 用户此刻在「服务器」栏目里看的东西：每一句都带上
+            if isinstance(seen, str) and seen.strip():
+                parts.append(seen.strip() + "\n")
     if from_agent:
         parts.append(f"【上级「{from_agent.get('Name')}」交给你的任务】")
     parts.append(prompt)
     text = "\n".join(parts)
     last_text = ""
+    reminders = 0
     extra = attachment_blocks(conn, getattr(ctx, "attachments", None))     # 用户附上的文件、图片：只跟第一段一起交过去
     while True:
         # 开工之前用户就插了话：一起交过去
@@ -269,6 +371,9 @@ def _run(k, agent, ai, prompt, ctx, emit, from_agent):
         # 每一段有自己的取消开关：用户插话时只停这一段，开着的确认框跟着作废
         step = threading.Event()
         turn = acp_connection.Turn(k, agent, ctx, step, emit)
+        if relay is not None:
+            relay.bind(ctx, step)   # 这一段里它调工作台的工具：权限、确认框、停止都跟着这一段
+            turn.relay, turn.relay_names, turn.relay_alone = relay, tuple(relay.offered()), relay_alone
         conn.turns[sid] = turn
         try:
             request = conn.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": text}] + extra})
@@ -289,7 +394,12 @@ def _run(k, agent, ai, prompt, ctx, emit, from_agent):
                 _drop_if_stuck(k, ai, conn, sent)
                 raise CancelledError()
             if steered:
-                # 用户插话：对方没法边做边听，先请它停下这一段，再把话交过去。之前做过的它都记得
+                # 用户插话：对方没法边做边听，先请它停下这一段，再把话交过去。之前做过的它都记得。
+                # 它正在等工作台的工具（比如等下级做完）：插话时下级已经转到后台，派活那一步马上交回——先让它拿到这个结果再停
+                if relay is not None and not any(n.get("interrupt") for n in steered):
+                    end = time.monotonic() + RELAY_GRACE
+                    while relay.busy() and time.monotonic() < end and not cancel.is_set():
+                        time.sleep(0.05)
                 step.set()
                 # 手头还没做完的操作：是用户叫停的，不是失败（先写上，对方随后报来的“失败”就不再盖上去）
                 for call_id, entry in list(turn.tools.items()):
@@ -327,8 +437,21 @@ def _run(k, agent, ai, prompt, ctx, emit, from_agent):
                 steering.delivered(ctx, notes, emit)
                 continue
             stop = result.get("stopReason") if isinstance(result.get("stopReason"), str) else ""
+            # 上级验收：交下去的事还有汇报没验收就要结束了，提醒它（最多三次，再不验收就照实说明）
+            names = _unreviewed(k, agent, ctx) if relay is not None and stop in ("", "end_turn") else ""
+            if names:
+                if reminders < REMINDERS:
+                    reminders += 1
+                    emit("status", f"（工作台提醒它：{names}的汇报还没有验收）")
+                    text = _call("runner", "reminder", names, "") or (
+                        f"【工作台提醒】{names}已经把交给它的事汇报给你了，你还没有验收。请逐个认真检查：合格就用 accept_report 验收通过，"
+                        "不合格就用 send_back 打回并写清楚哪里不行。都验收了，再给出你的最终答复。")
+                    continue
+                emit("status", f"（提醒了 {REMINDERS} 次，它还是没有验收{names}的汇报就结束了。需要的话请让它接着检查。）")
             note = {"refusal": "（对方拒绝了这次请求）", "max_tokens": "（达到对方的输出长度上限，回答可能不完整）",
                     "max_turn_requests": "（对方这一轮已经连续操作了太多步，先停下了）", "cancelled": "（已停止）"}.get(stop)
+            if stop == "cancelled" and turn.refused:
+                note = "（有操作被拒绝了，对方停下了这一轮）"       # Grok Build 被拒绝后会自己停下（实测），不是用户点了停止
             if note:
                 emit("status", note)
             elif not last_text:
@@ -338,3 +461,5 @@ def _run(k, agent, ai, prompt, ctx, emit, from_agent):
             if conn.turns.get(sid) is turn:
                 del conn.turns[sid]
             step.set()          # 这一段因为出错、停止或者插话结束时，还开着的确认框照样作废
+            if relay is not None:
+                relay.unbind(step)  # 两段之间它再来调工作台的工具：不做

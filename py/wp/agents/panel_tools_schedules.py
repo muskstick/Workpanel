@@ -36,16 +36,13 @@ def unasked_warning(k, target):
     places = tools_files.fully_open(k, target)
     if places:
         lines.append(f"⚠ 你对「{target.get('Name', '')}」完全放开了{'、'.join(places)}：到点后它在那里改文件、运行命令都不会再问你，直接执行。")
-    # 派活不用问用户，最多往下 MAX_DEPTH 层；外部智能体（ACP）没有派活的工具，到它那里就停
+    # 派活不用问用户，最多往下 MAX_DEPTH 层（外部智能体也能派活：2026-12-29 起工作台的工具经工具通道交给它们）
     opened, seen, level = [], {id(target)}, [target]
     for _ in range(tools_team.MAX_DEPTH):
         if not level:
             break
         nxt = []
         for x in level:
-            ai = model.find_ai(k, x.get("AiId"))
-            if ai is not None and ai.get("Protocol") == "acp":
-                continue
             for c in team_util.children(k, x):
                 if id(c) not in seen:
                     seen.add(id(c))

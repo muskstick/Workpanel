@@ -552,6 +552,19 @@ def claude_usage(u):
     return {"Input": u["input_tokens"] + read + made, "Cached": read, "Output": _int(u.get("output_tokens")) or 0, "Reasoning": 0}
 
 
+# 这几家的文档说 max_tokens 已经作废、改用 max_completion_tokens（Grok：docs.grok.com 的 chat completions 页，2026-12-29）
+_MAX_COMPLETION_HOSTS = ("grok.com", "x.ai")
+
+
+def _max_tokens_name(url):
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:
+        host = ""
+    new = any(host == d or host.endswith("." + d) for d in _MAX_COMPLETION_HOSTS)
+    return "max_completion_tokens" if new else "max_tokens"
+
+
 def _build_openai(ai, base_url, system, messages, tools):
     url = base_url if base_url.endswith("/chat/completions") else base_url + "/chat/completions"
     lst = ([{"role": "system", "content": system}] if system else []) + _openai_messages(messages, effort.replay(ai, _tool_defs(tools)))
@@ -562,7 +575,7 @@ def _build_openai(ai, base_url, system, messages, tools):
     if ai.get("Temperature") is not None:
         body["temperature"] = ai["Temperature"]
     if (ai.get("MaxTokens") or 0) > 0:
-        body["max_tokens"] = ai["MaxTokens"]
+        body[_max_tokens_name(url)] = ai["MaxTokens"]
     defs = _tool_defs(tools)
     if defs:
         body["tools"] = [{"type": "function", "function": {

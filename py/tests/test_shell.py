@@ -36,6 +36,35 @@ failed = 0
 passed = 0
 
 
+class StrayWindows(QtCore.QObject):
+    """
+    抓“一闪就没了”的小窗口：一个还没放进布局的部件（没有父部件）被先 setVisible(True)/show()，
+    那一瞬间它会自己成为一个单独的窗口，接着被放进布局才消失（2026-12-29 用户看到每 30 秒闪一下，就是这个）。
+    主窗口、对话框、菜单、下拉列表、提示这些本来就是单独窗口的不算。记下是哪一行代码让它显示出来的。
+    """
+    OK_TYPES = {QtCore.Qt.WindowType.Popup, QtCore.Qt.WindowType.ToolTip, QtCore.Qt.WindowType.Dialog,
+                QtCore.Qt.WindowType.Sheet, QtCore.Qt.WindowType.Tool, QtCore.Qt.WindowType.SplashScreen}
+
+    def __init__(self):
+        super().__init__()
+        self.found = []
+
+    def eventFilter(self, obj, event):
+        if event.type() == QtCore.QEvent.Type.Show and isinstance(obj, QtWidgets.QWidget) and obj.isWindow() \
+                and not isinstance(obj, (QtWidgets.QMainWindow, QtWidgets.QDialog, QtWidgets.QMenu)) \
+                and obj.windowType() not in self.OK_TYPES:
+            import traceback
+            where = [f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_stack()[:-1]
+                     if f"{os.sep}wp{os.sep}" in f.filename][-3:]
+            self.found.append(f"{type(obj).__name__}「{obj.objectName() or getattr(obj, 'text', lambda: '')()[:20]}」"
+                              f" ← {' / '.join(where) or '（测试代码自己）'}")
+        return False
+
+
+strays = StrayWindows()
+app.installEventFilter(strays)
+
+
 def check(ok, what):
     global failed, passed
     print(("PASS  " if ok else "FAIL  ") + what, flush=True)
@@ -147,6 +176,7 @@ FAKES = {
                                "login": lambda k, ai: fake(k)["calls"].append(("login", ai.get("Id"))),
                                "test": lambda k, ai: (True, "假的"), "forget": lambda k: None, "kill_all": lambda k: None,
                                "own_target": lambda k: str(work / "claude-code")},
+    "wp.connect.acp": {"login": lambda k, ai: fake(k)["calls"].append(("grok-login", ai.get("Id")))},
     "wp.connect.model_catalog": {"fetch": lambda k, ai, cancel=None: {
         "models": [{"Id": "model-a", "Created": None, "Label": None}, {"Id": "model-b", "Created": None, "Label": "第二个"},
                    {"Id": "text-embedding-3-large", "Created": None, "Label": None}], "note": "取到 3 个模型（假的）"}},
@@ -817,6 +847,48 @@ pump()
 check(asked and asked[-1][0] == "删除定时任务" and tasks == [] and visible(find("SchedEmpty", QtWidgets.QLabel, scv)),
       "schedule: delete asks first, then removes it")
 
+# ═════════════════════════ 不闪小窗口 ═════════════════════════
+# 这几样以前在放进布局之前就先显示，单独成一个小窗口闪一下：定时任务列表里每项的两行小字（列表每 30 秒刷新一次）、
+# 布局编辑时的提示、打开着知识点栏的聊天方框、左边栏的「🔔 新结果」按钮
+flashed = len(strays.found)
+for name in ("巡检 A", "巡检 B"):
+    t = model.new_schedule(name)
+    t.update(AgentId=cfg["Agents"][0]["Id"], LastRun=model.now_text(), LastResult="完成")
+    tasks.append(t)
+scv.refresh_list()
+scv.timer.timeout.emit()            # 和每 30 秒到点刷新走同一条路
+pump()
+check(scv.list.count() == 2 and len(strays.found) == flashed,
+      f"no flash: refreshing the schedule list shows no stray windows ({strays.found[flashed:][:2]})")
+del tasks[:]
+k.bus.emit("schedules-changed")
+ui = k.state["ui"]
+ui["page"], ui["section"], ui["editing"] = "board", sch_section["Id"], True
+k.rebuild()
+pump(0.3)
+check(visible(find("EditHint", QtWidgets.QLabel)) and len(strays.found) == flashed,
+      f"no flash: entering layout editing shows no stray windows ({strays.found[flashed:][:2]})")
+ui["editing"] = False
+chat_home = next(s for s in cfg["Sections"] if any(w.get("Type") == "Chat" for w in s.get("Widgets") or []))
+for w in chat_home["Widgets"]:
+    if w.get("Type") == "Chat":
+        w["ShowKnowledge"] = True
+ui["section"] = chat_home["Id"]
+k.rebuild()
+pump(0.3)
+check(find("KnowledgeBtn", QtWidgets.QPushButton).isChecked() and len(strays.found) == flashed,
+      f"no flash: a chat box built with its knowledge panel open shows no stray windows ({strays.found[flashed:][:2]})")
+for w in chat_home["Widgets"]:
+    w.pop("ShowKnowledge", None)
+notify_mod._state(k)["unseen"]["no-such-agent"] = {"How": "done", "Time": "12:00", "Text": ""}
+k.rebuild()
+pump(0.3)
+check(visible(find("UnseenBell", QtWidgets.QPushButton)) and len(strays.found) == flashed,
+      f"no flash: the sidebar built with unseen results shows no stray windows ({strays.found[flashed:][:2]})")
+notify_mod.seen_all(k)
+k.rebuild()
+pump(0.3)
+
 # ═════════════════════════ 设置页 ═════════════════════════
 
 ui = k.state["ui"]
@@ -934,6 +1006,23 @@ find("ProxyBox", QtWidgets.QLineEdit, av).setText("socks5://127.0.0.1:1080")
 pump()
 check("不支持 SOCKS" in find("ProxyNote", QtWidgets.QLabel, av).text(), "settings: SOCKS for Claude Code is flagged")
 find("ProxyBox", QtWidgets.QLineEdit, av).setText("")
+
+# 外部智能体：只有 Grok Build（启动命令是 grok）有「登录 Grok 账号…」
+idx = proto.findData("acp")
+proto.setCurrentIndex(idx)
+proto.activated.emit(idx)
+pump()
+find("CommandBox", QtWidgets.QLineEdit, av).setText("dsh")
+pump()
+check(new["Protocol"] == "acp" and not visible(find("LoginBtn", QtWidgets.QPushButton, av)),
+      "settings: an external agent like DSH has no login button")
+find("CommandBox", QtWidgets.QLineEdit, av).setText("grok")
+pump()
+_lb = find("LoginBtn", QtWidgets.QPushButton, av)
+check(visible(_lb) and _lb.text() == "登录 Grok 账号…", "settings: typing grok as the command shows 「登录 Grok 账号…」")
+_lb.click()
+check(wait_for(lambda: ("grok-login", new["Id"]) in fake(k)["calls"], 3) and wait_for(lambda: "Grok Build 的登录窗口" in res.text(), 3),
+      "settings: 「登录 Grok 账号…」 calls acp.login and says what to do next")
 
 # 解除绑定
 asked.clear()
@@ -1075,6 +1164,8 @@ else:
 
 check(not [e for e in k.errors if "测试用" not in e["head"]],
       "no unexpected problems were reported (" + "; ".join(e["where"] + "：" + e["head"] for e in k.errors[:3]) + ")")
+check(not strays.found, f"no widget flashed up as its own little window ({len(strays.found)}: " +
+      "; ".join(sorted(set(strays.found))[:8]) + ")")
 
 k.shutdown()
 print(f"passed: {passed}  failed: {failed}")

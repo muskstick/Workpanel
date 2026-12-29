@@ -501,8 +501,8 @@ def _header(k):
     hint = QtWidgets.QLabel("正在编辑布局：拖动方框移动，拖右下角改大小")
     hint.setObjectName("EditHint")
     hint.setStyleSheet(f"color:{theme.ACCENT}; font-size:9pt;")
-    hint.setVisible(bool(ui.get("editing")))
     lay.addWidget(hint)
+    hint.setVisible(bool(ui.get("editing")))        # 先放进布局再显示，不然会单独成一个小窗口闪一下
     add = QtWidgets.QPushButton("＋ 添加方框")
     add.setObjectName("AddBoxBtn")
     add.setToolTip("往这个栏目里加一个新的方框")

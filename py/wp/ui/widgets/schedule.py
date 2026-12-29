@@ -162,8 +162,10 @@ class _Item(QtWidgets.QWidget):
             lab = pickers.ElideLabel(text)
             lab.setObjectName(name_)
             lab.setStyleSheet(f"color:{theme.SUB}; font-size:{size}; background:transparent;")
-            lab.setVisible(bool(text))
             lay.addWidget(lab)
+            # 先放进布局再决定显不显示：还没有父部件时 setVisible(True) 会让它单独成一个小窗口闪一下
+            # （列表每 30 秒刷新一次，用户看到的“老是一闪就没了”就是这个）
+            lab.setVisible(bool(text))
 
 
 class ScheduleView(QtWidgets.QWidget):

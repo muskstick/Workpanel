@@ -425,7 +425,8 @@ def show_card(k, agent_id):
 
 def bell(k, owner):
     """左边栏的按钮：有新结果时才显示，点开逐个列出（谁、几点、最后说了什么），点哪个打开哪个。"""
-    btn = QtWidgets.QPushButton()
+    # 一开始就挂在 owner 上：下面 refresh() 会立刻 setVisible，没有父部件的话它会单独成一个小窗口闪一下
+    btn = QtWidgets.QPushButton(owner if isinstance(owner, QtWidgets.QWidget) else None)
     btn.setObjectName("UnseenBell")
     btn.setToolTip("这些 AI 做完了事、你还没看它们的会话。点开选一个，直接打开它的会话。")
     btn.setStyleSheet(f"#UnseenBell {{ background:{theme.ACCENT}; color:white; border-radius:8px; padding:7px 12px; text-align:left; }}"

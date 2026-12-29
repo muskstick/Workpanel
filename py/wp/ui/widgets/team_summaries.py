@@ -12,6 +12,21 @@ SERVER_CHOICES = ["不能用", "只能查看（用量、目录、文件内容、
                   "完全放开：改文件、运行命令都直接做，不再问我"]
 
 
+# 外部智能体（ACP）用派活、服务器、面板这些工作台工具时的说明（2026-12-29 起经工具通道交给它们）
+EXTERNAL_NOTE = ("它由外部智能体「{name}」驱动：这些工具经工作台的工具通道（一个叫 workpanel 的 MCP 服务）交给它，"
+                 "由工作台执行、照上面的规矩把关。要它那边支持 MCP 服务才用得上。")
+
+
+# 2026-12-29 用真的 Grok Build 2.0.31 测出来的（它的“读本机文件也要问”、沙箱开关在 Windows 上都没起作用）
+GROK_NOTE = (" Grok Build 实测：读文件、搜索，以及它认为只读的命令（cat、echo、type 这类）它不来问就直接做，工作目录以外的文件也能读到；"
+             "写文件、删文件和会改东西的命令会来问，按上面的设置回答。")
+
+
+def _program(ai):
+    import os
+    return os.path.splitext(os.path.basename((ai or {}).get("Command") or ""))[0].lower()
+
+
 def external_clash(k, a):
     """外部智能体为什么会拒绝开工，半句话（接在“不过”之类的词后面）；不会拒绝时是 None。"""
     if not access.is_external(k, a):
@@ -62,7 +77,7 @@ def team_summary(k, a) -> str:
         parts.append("它可以把任何一台服务器（包括以后新加的）分给直接下级，不用每次问你：最高到“改文件、运行命令”（改动照样每次问你），"
                      "不能给“完全放开”，你亲自设的它改不了；关掉这个开关，它分出去的就全部失效。" + ("" if kids else "（它现在还没有下级。）"))
     if access.is_external(k, a) and (kids or a.get("CanCreateSubordinates")):
-        parts.append(f"⚠ 它由外部智能体「{(ai or {}).get('Name')}」驱动，这类 AI 目前还用不了派活和新建下级。")
+        parts.append(EXTERNAL_NOTE.format(name=(ai or {}).get("Name")))
     return " ".join(parts)
 
 
@@ -72,15 +87,13 @@ def panel_summary(k, a) -> str:
     if not a.get("PanelAccess"):
         return ("没有允许它用面板工具。⚠ 但它对本机完全放开了，它的命令能读、能改工作台自己的设置文件（里面有面板上的全部内容，也包括权限）。"
                 if open_now else "默认不允许：它看不到也改不了面板上的任何内容。")
-    if access.is_external(k, a):
-        return (f"已允许，但它由外部智能体「{(ai or {}).get('Name')}」驱动，这类 AI 目前还用不了面板工具。请把这个主体换成 Claude Code 或直接接入的模型。" +
-                (" ⚠ 不过它对本机完全放开了，它的命令能读、能改工作台自己的设置文件（里面有面板上的全部内容，也包括权限）。" if open_now else ""))
     return (("⚠ 它对本机完全放开了：它的命令能读、能改工作台自己的设置文件（包括权限）和保存的密码，不会先问你。以下只是它用面板工具时的情况：" if open_now else "") +
             "它能看到并修改：便签、随手记、待办、工作流的步骤、栏目和方框的布局、架构图（方框、连线和挂的资料），以及服务器的名称、地址、端口、用户名。"
             "除了架构图，每一次修改都会先弹出来让你确认；架构图的改动直接生效（挂程序、脚本文件除外），画布上能一次撤销它这一轮的改动。"
             "改之前整份面板数据会自动备份。"
             "它始终改不了：任何主体的权限（包括它自己的）、密码和密钥、AI 接入、别的主体的会话。" +
-            (" 注意：它绑定的模型没有开“工具调用”，所以实际上用不了。" if ai is not None and not model.is_claude_code(ai) and not access.supports_tools(ai) else ""))
+            (" " + EXTERNAL_NOTE.format(name=ai.get("Name")) if access.is_external(k, a) else
+             " 注意：它绑定的模型没有开“工具调用”，所以实际上用不了。" if ai is not None and not model.is_claude_code(ai) and not access.supports_tools(ai) else ""))
 
 
 def server_summary(k, a) -> str:
@@ -92,9 +105,6 @@ def server_summary(k, a) -> str:
     if not granted:
         return ("没有给它分配服务器，它用不了服务器工具。⚠ 但它对本机完全放开了，它的命令能读到工作台保存的服务器密码和密钥，可以自己连上去。"
                 if open_now else "它现在碰不到任何服务器。")
-    if access.is_external(k, a):
-        return (f"已分配 {len(granted)} 台，但它由外部智能体「{(ai or {}).get('Name')}」驱动，这类 AI 目前还用不了服务器工具。请把这个主体换成 Claude Code 或直接接入的模型。" +
-                (" ⚠ 不过它对本机完全放开了，它的命令能读到工作台保存的服务器密码和密钥，可以自己连上去。" if open_now else ""))
     full = ["「" + (s.get("Name") or "") + "」" for s, _lv in granted if access.unconfirmed(a, s)]
     text = ("⚠ 它对本机完全放开了：它的命令能读到工作台保存的服务器密码和密钥，可以自己连上这些服务器，不经过下面的任何确认。以下只是它用服务器工具时的情况："
             if open_now else "")
@@ -111,7 +121,9 @@ def server_summary(k, a) -> str:
                  "它的文件工具读写不了存密钥的文件（.ssh、.env、*.pem 等）" + ("，但完全放开的服务器上它的命令拦不住。" if full else "。"))
     if any(not (s.get("HostKey") or "") for s, _lv in granted):
         text += " 其中有还没连接过的服务器：要先到「服务器」栏目里点一次“连接”，由你确认它的身份，AI 才能用。"
-    if ai is not None and not model.is_claude_code(ai) and not access.supports_tools(ai):
+    if access.is_external(k, a):
+        text += " " + EXTERNAL_NOTE.format(name=(ai or {}).get("Name"))
+    elif ai is not None and not model.is_claude_code(ai) and not access.supports_tools(ai):
         text += " 注意：它绑定的模型没有开“工具调用”，所以实际上用不了。"
     return text
 
@@ -119,9 +131,9 @@ def server_summary(k, a) -> str:
 def full_local_server_note(k, a) -> str:
     """
     本机「完全放开」下面的一句：这个勾不放开服务器工具，哪几台服务器上它用服务器工具改东西还会先问你、去哪里改。
-    只在本机放开了、又有还会先问的服务器时显示（外部智能体用不了服务器工具，不显示）。
+    只在本机放开了、又有还会先问的服务器时显示。
     """
-    if a is None or not a.get("FullLocal") or access.is_external(k, a):
+    if a is None or not a.get("FullLocal"):
         return ""
     asking = [(s, lv) for s, lv in access.granted(k, a) if lv >= 2 and not access.unconfirmed(a, s)]
     if not asking:
@@ -180,7 +192,8 @@ def code_summary(k, a) -> str:
                 ("；运行命令和其他说不清类别的操作也直接允许。" if unconfirmed else "；运行命令每次问你。" if cmds else "；运行命令拒绝。") +
                 (f" 它的工作目录是 {d}。" if d is not None else
                  f" 还没有给它选工作目录，它在工作台给它准备的专属空文件夹 {access.private_folder_path(k, a)} 里干活。") +
-                "注意：对方不来请求许可就直接做的事，工作台拦不住，请在它自己的设置里也把权限收紧。")
+                "注意：对方不来请求许可就直接做的事，工作台拦不住，请在它自己的设置里也把权限收紧。" +
+                (GROK_NOTE if _program(ai) == "grok" else ""))
     elif files == 0 and not cmds:
         text = "它现在碰不到你电脑上的任何文件。"
     elif d is None:

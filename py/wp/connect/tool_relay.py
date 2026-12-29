@@ -10,6 +10,9 @@
 两头还要用这一轮的随机口令互相验证（multiprocessing 的 HMAC 握手，口令本身不在管道里传）。这一轮结束，管道关掉、口令作废。
 口令只对应“这个主体本来就有的权限”，拿到它也多不出任何权限。不走网络，所以不经过任何代理。
 
+外部智能体（ACP，比如 Grok Build、DSH）在开会话时就把 MCP 服务启动好、整个会话一直用同一个，所以给它的口子按会话开（lasting），
+每一段对话开始时 bind（这一段的 RunContext 和它的“不要结果了”开关），结束时 unbind；两段之间来的调用一律不做。
+
 正在开着的口子放在 k.runtime["tool_relay"]["sessions"]（口令 → Session）。
 """
 import json
@@ -125,6 +128,11 @@ class Session:
         self.briefs = {}                        # “工具 + 参数” → 一句话结果的队列，等对话里那一行来取
         self.calling = {}                       # 正在执行的，按开始的先后
         self.connections = []
+        self.writers = {}                       # 连接 → 它的写锁（主动发“工具清单变了”时用）
+        self.lasting = False                    # 外部智能体（ACP）的：整个会话一个口子，每一段对话 bind 一次
+        self.step = None                        # lasting 时这一段的“不要结果了”开关；两段之间是 None
+        self.listed = None                      # 对方上次取到的工具清单（名字），只在它真来取时更新
+        self.notified = None                    # 上次通知它“清单变了”时的清单（同样的变化不重复通知）
 
     @staticmethod
     def key(tool, args):
@@ -162,6 +170,60 @@ class Session:
                     break
             return None
 
+    def current(self):
+        """(这一轮的 RunContext, 这一段的开关)。lasting 时两段之间是 (None, None)。"""
+        with self.gate:
+            return self.ctx, self.step
+
+    def bind(self, ctx, step):
+        """外部智能体（ACP）的一段对话开始：之后来的调用都算在这一段里（权限、确认框、停止都跟着它）。"""
+        with self.gate:
+            self.ctx, self.step = ctx, step
+        self.refresh_list()
+
+    def unbind(self, step):
+        """这一段结束了：之后来的调用不做；没人来取的一句话结果也丢掉（口子要开很久，别越攒越多）。"""
+        with self.gate:
+            if self.step is step:
+                self.ctx, self.step = None, None
+                self.briefs.clear()
+
+    def busy(self):
+        """还有调用正在执行吗。"""
+        with self.gate:
+            return any(self.calling.values())
+
+    def offered(self):
+        """现在交给它的工具的名字。"""
+        return [d.get("name") for d in tools_for(self.k, self.agent, self.current()[0])] if self.alive() else []
+
+    def up_to_date(self, wait=0.0):
+        """对方手里的工具清单是不是最新的（还没取过也算：到时取的就是新的）。不是的话最多等 wait 秒，看它听到通知后会不会重新取。"""
+        end = time.monotonic() + wait
+        while True:
+            listed = self.listed
+            if listed is None or listed == self.offered():
+                return True
+            if time.monotonic() >= end or self.gone.is_set():
+                return False
+            time.sleep(0.05)
+
+    def refresh_list(self):
+        """工具清单变了（比如用户刚给它分了服务器、开了面板权限）：告诉对方重新取一次（MCP 的 list_changed）。"""
+        if self.listed is None:
+            return                              # 对方还没取过，到时候取的就是新的
+        names = self.offered()
+        if names == self.listed or names == self.notified:
+            return
+        self.notified = names
+        data = json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}).encode("utf-8")
+        for conn, lock in list(self.writers.items()):
+            with lock:
+                try:
+                    conn.send_bytes(data)
+                except Exception:
+                    pass
+
     def alive(self):
         return not self.gone.is_set() and _rt(self.k)["sessions"].get(self.token) is self
 
@@ -186,18 +248,20 @@ class Session:
                 pass
 
 
-def open_session(k, agent, ctx, gone=None):
+def open_session(k, agent, ctx, gone=None, lasting=False):
     """
     为这一轮对话开一个口子，返回写进 Claude Code 的 MCP 设置里的那一项：
         {"command": python, "args": [main.py, "--tool-relay"], "env": {管道名, 口令}, "token": 口令}
     （写进设置时只用 command / args / env。）用完（这一轮结束）一定要 close_session，口令随之作废。
     gone：另一个“这一轮不要结果了”的信号（比如 Claude Code 退出），和这一轮被停止合在一起。
+    lasting：给外部智能体（ACP）的整个会话开（ctx 传 None）：每一段对话用 Session.bind / unbind，会话没了再 close_session。
     """
     token = secrets.token_hex(24)
     name = rf"\\.\pipe\workpanel-tools-{os.getpid()}-{secrets.token_hex(8)}"
     listener = mpc.Listener(address=name, family="AF_PIPE")
     session_gone = threading.Event()
     session = Session(k, agent, ctx, token, name, listener, session_gone)
+    session.lasting = bool(lasting)
     rt = _rt(k)
     with rt["lock"]:
         rt["sessions"][token] = session
@@ -298,6 +362,7 @@ def _serve(session, conn):
         return
     session.connections.append(conn)
     write_lock = threading.Lock()
+    session.writers[conn] = write_lock
     conn_gone = threading.Event()        # 这根管道断了：正在等的调用一律作废
     calls = {}
 
@@ -336,6 +401,7 @@ def _serve(session, conn):
             pass
         if conn in session.connections:
             session.connections.remove(conn)
+        session.writers.pop(conn, None)
 
 
 def _outcome(result):
@@ -383,12 +449,13 @@ def _handle(session, message, conn_gone, calls):
         if method == "initialize":
             wanted = params.get("protocolVersion")
             return result({"protocolVersion": wanted if wanted in VERSIONS else VERSIONS[0],
-                           "capabilities": {"tools": {}},
+                           "capabilities": {"tools": {"listChanged": True}},
                            "serverInfo": {"name": SERVER_NAME, "title": "Workpanel", "version": "1.0.0"}})
         if method == "ping":
             return result({})
         if method == "tools/list":
-            defs = tools_for(session.k, session.agent, session.ctx) if session.alive() else []
+            defs = tools_for(session.k, session.agent, session.current()[0]) if session.alive() else []
+            session.listed = [d.get("name") for d in defs]
             return result({"tools": listing(defs)})
         if method == "tools/call":
             name = params.get("name") if isinstance(params.get("name"), str) else ""
@@ -397,6 +464,7 @@ def _handle(session, message, conn_gone, calls):
             call_cancel = threading.Event()
             calls[key] = call_cancel
             ticket = session.begin(name, args)
+            ctx, step = session.current()       # 这次调用算在哪一段里（外部智能体的口子两段之间是空的）
             alone = name not in PARALLEL
             got_lock = False
             try:
@@ -406,10 +474,12 @@ def _handle(session, message, conn_gone, calls):
                             break
                     else:
                         got_lock = True
-                if alone and not got_lock:
+                if session.lasting and step is None:
+                    outcome = _fail("现在没有正在进行的对话（上一段已经结束或被停止），这次请求没有执行。", "这一段已经结束")
+                elif alone and not got_lock:
                     outcome = _fail("这次请求已经作废：发起它的那一轮对话已经结束或被停止，什么都没有做。", "已作废（这一轮已结束）")
                 else:
-                    outcome = _execute(session, name, args, call_cancel, conn_gone)
+                    outcome = _execute(session, name, args, call_cancel, conn_gone, ctx, step)
             except Exception as ex:
                 session.remember(ticket, name, args, _fail("工作台执行时出错：" + str(ex), "出错"))     # 和 begin 配对
                 raise
@@ -451,26 +521,26 @@ class _CallCtx:
         return getattr(self._parent, name)
 
 
-def _execute(session, name, args, call_cancel, conn_gone):
-    """真正执行：走和别的 AI 完全一样的闸门（权限、确认框、备份、记录）。"""
-    if not session.alive() or call_cancel.is_set():
+def _execute(session, name, args, call_cancel, conn_gone, ctx=None, step=None):
+    """真正执行：走和别的 AI 完全一样的闸门（权限、确认框、备份、记录）。ctx、step：这次调用算在哪一轮、哪一段里。"""
+    if not session.alive() or call_cancel.is_set() or (step is not None and step.is_set()):
         return _fail("这一轮对话已经结束或被停止了，没有执行。", "这一轮已经结束")
     # 这条通道只交出去 tools_for 里的工具；别的名字一律不认
-    if all(d.get("name") != name for d in tools_for(session.k, session.agent, session.ctx)):
+    if all(d.get("name") != name for d in tools_for(session.k, session.agent, ctx)):
         return _fail(f"没有授权使用 {name}。如确实需要，请让用户在「AI 团队」里调整你的权限。", "未授权")
     tools = _tools()
     # 这次调用自己的“还要不要结果”：这一轮没了、管道断了、对方放弃了，它就取消——确认框作废，交下去的下级任务也跟着停。
     # 引擎的 RunContext 有 step()（同一轮里的一步：自己的停止开关挂在这一轮下面，“本轮都允许”、派活记录照旧共用）就用它
-    parent = session.ctx
-    step = getattr(parent, "step", None) if parent is not None else None
-    call_ctx = step() if step is not None else _CallCtx(parent, threading.Event())
+    parent = ctx
+    make_step = getattr(parent, "step", None) if parent is not None else None
+    call_ctx = make_step() if make_step is not None else _CallCtx(parent, threading.Event())
     cancel = call_ctx.cancel
     finished = threading.Event()
     started = time.monotonic()
 
     def watch():
         while not finished.is_set():
-            if session.gone.is_set() or call_cancel.is_set() or conn_gone.is_set():
+            if session.gone.is_set() or call_cancel.is_set() or conn_gone.is_set() or (step is not None and step.is_set()):
                 if call_cancel.is_set() and not session.gone.is_set() and timed_out(getattr(call_cancel, "reason", "")):
                     cancel.why = waited_text(time.monotonic() - started)     # 下级停下时记的原因（见 runner）
                 cancel.set()

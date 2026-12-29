@@ -50,6 +50,14 @@ TOKEN_PLAN_ENV = ("ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.6-flash\nANTHROPIC_DEFAUL
                   "CLAUDE_CODE_SUBAGENT_MODEL=auto\nCLAUDE_CODE_MAX_CONTEXT_TOKENS=983616")
 TOKEN_PLAN_NOTE = "模型填 auto 表示由套餐自己挑模型；想固定用某一个，可以改成 qwen4-max 这样的名字。"
 
+# Grok Build 的命令行程序（grok）：官方文档（docs.grok.com/build/cli/headless-scripting，2026-12-29 核对）写明可以用
+# grok agent stdio 当 ACP 外部智能体，登录用 grok 自己的流程（浏览器或 grok login --device-auth），工作台不碰。
+GROK_BUILD_NOTE = ("已填入启动命令 grok 和参数 agent stdio（官方文档写的 ACP 用法）。前提是这台电脑上装好了 Grok Build 的命令行程序，"
+                   "安装方法见 docs.grok.com 的 Grok Build 页面。装好后点下面的「登录 Grok 账号…」，在浏览器里用你的账号登录一次"
+                   "（也可以在命令行里运行 grok；远程或没有浏览器时用 grok login --device-auth），再点「测试连接」。\n"
+                   "用账号登录时花的是你订阅里的额度；文档没有写明各档订阅的额度怎么算，请以你自己账号里的用量为准。"
+                   "如果你在“环境变量”里写了 XAI_API_KEY，又没有登录账号，它会改用这个密钥、按量计费。")
+
 ARK_NOTE = "ark-code-latest 表示“用你在套餐控制台里选的那个模型”；也可以直接填某个模型的名字。"
 ARK_MODELS = ["ark-code-latest"]
 
@@ -76,6 +84,15 @@ def _raw():
         # ChatGPT 账号里的 Codex 额度：由官方的 Codex 程序调用，位置留空自动查找，模型留空用它的默认
         _api("OpenAI", "OpenAI · Codex（用 ChatGPT 账号登录，花 Codex 的额度，不用 API 密钥）", "Codex", "codex", "", ""),
         _api("DeepSeek", "DeepSeek · 按量 API（只有一个版本，国内外通用）", "DeepSeek", "openai", "https://api.deepseek.com", "deepseek-flash"),
+
+        # 2026-12-29 照 docs.grok.com 核对（docs.x.ai 已经跳到那里）：接口地址改叫 api.grok.com（旧的 api.x.ai 还能用，
+        # 密钥通用）；grok-4.7 是现在最强的，grok-4.3 便宜一半、上下文 1M。另有只在美国处理请求的 us.api.grok.com（只有 4.7 / 4.6，贵 10%）。
+        _header("Grok（xAI）"),
+        _api("xAI", "Grok · 按量 API（xAI）", "Grok", "openai", "https://api.grok.com/v1", "grok-4.7",
+             key_site="console.x.ai 的 API Keys 页面（先充值才能用）"),
+        # 外部智能体：BaseUrl 一栏借用来放启动命令，Model 一栏放参数（空格分隔）
+        _preset("Grok Build · 套餐（用你的账号登录，外部智能体）", "Grok Build", "acp", "grok", "agent stdio",
+                Note=GROK_BUILD_NOTE, DetailText="装在这台电脑上的 Grok Build 程序（grok），由工作台启动，用你登录的账号和订阅额度"),
 
         _header("智谱 GLM"),
         _api("智谱", "智谱 GLM · 按量 API · 国内版（bigmodel.cn）", "智谱 GLM（国内版）", "openai",
@@ -212,7 +229,7 @@ def detail(p):
     if p["Protocol"] == "claude-code":
         return "不用填地址和密钥，在 Claude Code 里用 Claude 账号登录"
     if p["Protocol"] == "acp":
-        return "装在这台电脑上的另一个 AI 程序，由工作台启动"
+        return p.get("DetailText") or "装在这台电脑上的另一个 AI 程序，由工作台启动"
     if p["Protocol"] == "codex":
         return "不用填地址和密钥，由官方的 Codex 程序调用，用 ChatGPT 账号登录"
     if "localhost" in base:
